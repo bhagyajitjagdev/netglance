@@ -450,10 +450,17 @@ impl Service {
         self.zone_checked_at = Some(self.mono_ns);
         let tz = self.source.zone();
         if &tz != self.live.tz() {
-            log::info(&format!(
-                "the time zone is now {}",
-                tz.iana_name().unwrap_or("a new one")
-            ));
+            let name = |z: &TimeZone| z.iana_name().unwrap_or("an unnamed zone").to_owned();
+            let detail = format!("{} to {}", name(self.live.tz()), name(&tz));
+            log::info(&format!("the time zone changed: {detail}"));
+            // In the history too: days written before and after a change
+            // are each in the zone of their time.
+            self.events.push(EventRow {
+                ts: self.utc_s,
+                kind: "zone".into(),
+                iface: None,
+                detail,
+            });
             self.live.set_tz(tz);
         }
     }
@@ -909,6 +916,44 @@ mod tests {
         let store = Store::open(&root.0.join("history.sqlite3")).expect("store");
         let source = Sources::open(&root.0).expect("sources");
         Service::start(Box::new(source), Ok(store), TimeZone::UTC).expect("start")
+    }
+
+    #[test]
+    fn a_time_zone_change_is_written_as_an_event() {
+        if std::env::var_os("TZ").is_some_and(|v| !v.is_empty()) {
+            return; // TZ overrides the fake root's zone
+        }
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true);
+        root.counters(&[("eth0", 1_000, 100)]);
+        let set_zone = |name: &str| {
+            let etc = root.0.join("etc");
+            std::fs::create_dir_all(&etc).expect("etc");
+            let link = etc.join("localtime");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(format!("/usr/share/zoneinfo/{name}"), &link).expect("link");
+        };
+        set_zone("Asia/Kolkata");
+        let mut service = start(&root);
+        set_zone("Europe/London");
+        // The zone is looked at once a minute; the test does not wait.
+        service.zone_checked_at = None;
+        service.wake();
+        assert!(service.commit());
+        let zones: Vec<String> = service
+            .store()
+            .events()
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "zone")
+            .map(|e| e.detail)
+            .collect();
+        // (The test's service starts in UTC, so its first look also finds a
+        // change; the recorder starts in the zone it reads.)
+        assert_eq!(
+            zones.last().map(String::as_str),
+            Some("Asia/Kolkata to Europe/London")
+        );
     }
 
     #[test]
