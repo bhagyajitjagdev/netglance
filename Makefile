@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate test-ns schema dbus ui-dump ext-check dev-install dev-uninstall
+.PHONY: build gate test-ns schema dbus extension ui-dump ext-check dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -53,6 +53,17 @@ test-ns: build
 schema:
 	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_schema > data/netglance.gschema.xml.in
 
+# The Shell extension's folder for the development build, under target/:
+# bus names and UUID written in from the build's ID, the D-Bus contract
+# embedded, a stylesheet for each Shell style (tools/ext-build.py).
+DEVEL_EXT_BUILD := $(ROOT)/target/extension/$(DEVEL_UUID)
+extension:
+	python3 -I "$(ROOT)/tools/ext-build.py" "$(DEVEL_EXT_BUILD)" "$(DEVEL_ID)" "$(DEVEL_UUID)" \
+		"$(DEVEL_NAME)" "$(VERSION)"
+	gnome-extensions pack --force --out-dir "$(ROOT)/target/extension" "$(DEVEL_EXT_BUILD)" \
+		--extra-source=card.js --extra-source=client.js --extra-source=indicator.js \
+		--extra-source=constants.js --extra-source=dbus.js >/dev/null
+
 # Regenerates the D-Bus introspection files in data/dbus/ from the contract
 # in crates/core/src/contract.rs. The gate fails while they differ.
 dbus:
@@ -70,24 +81,25 @@ ui-dump: build
 # any scale. HEADLESS_DEVKIT=1 runs it in a visible devkit window instead.
 # The check script and the extension it checks are written in Phase 3; the
 # Phase 0 proof's script is in git (commit 542c4b0, spikes/extension/check.js).
-EXT_CHECK_EXT    ?= $(ROOT)/extension
+EXT_CHECK_EXT    ?= $(DEVEL_EXT_BUILD)
 EXT_CHECK_SCRIPT ?= $(ROOT)/tests/extension/check.js
 EXT_CHECK_FEEDER ?= $(ROOT)/target/debug/netglance-recorder
 EXT_CHECK_SCALE  ?= 1
 EXT_CHECK_CPU    ?= 30
-EXT_CHECK_MODE   ?= $(if $(filter-out 1,$(EXT_CHECK_SCALE)),shots,full)
 EXT_CHECK_OUT    := $(ROOT)/target/ext-check$(if $(filter-out 1,$(EXT_CHECK_SCALE)),-$(EXT_CHECK_SCALE)x)$(if $(HEADLESS_DEVKIT),-devkit)
 
-ext-check:
+ext-check: extension
 	@test -f "$(EXT_CHECK_SCRIPT)" || { echo "ext-check: $(EXT_CHECK_SCRIPT) does not exist yet (Phase 3 writes it)"; exit 1; }
 	cd "$(ROOT)" && cargo build -q -p netglance-recorder
-	rm -rf "$(EXT_CHECK_OUT)" && install -d "$(EXT_CHECK_OUT)/pack"
-	gnome-extensions pack --force --out-dir "$(EXT_CHECK_OUT)/pack" "$(EXT_CHECK_EXT)"
-	python3 -I -m zipfile -e "$(EXT_CHECK_OUT)"/pack/*.shell-extension.zip "$(EXT_CHECK_OUT)/extension"
+	rm -rf "$(EXT_CHECK_OUT)" && install -d "$(EXT_CHECK_OUT)/schemas"
+	python3 -I -m zipfile -e "$(EXT_CHECK_EXT).shell-extension.zip" "$(EXT_CHECK_OUT)/extension"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(EXT_CHECK_OUT)/schemas/$(DEVEL_ID).gschema.xml"
+	glib-compile-schemas --strict "$(EXT_CHECK_OUT)/schemas"
 	@status=0; \
 	NETGLANCE_FEEDER="$(EXT_CHECK_FEEDER)" NETGLANCE_CHECK_DIR="$(EXT_CHECK_OUT)" \
 	NETGLANCE_CPU_SECONDS="$(EXT_CHECK_CPU)" NETGLANCE_SCALE="$(EXT_CHECK_SCALE)" \
-	NETGLANCE_CHECK_MODE="$(EXT_CHECK_MODE)" \
+	NETGLANCE_SCHEMA="$(DEVEL_ID)" \
+	GSETTINGS_SCHEMA_DIR="$(EXT_CHECK_OUT)/schemas" \
 	HEADLESS_MONITOR="$(if $(filter-out 1,$(EXT_CHECK_SCALE)),2560x1440,1280x720)" \
 	HEADLESS_SHELL_EXTENSION="$(EXT_CHECK_OUT)/extension" HEADLESS_SHELL_SCRIPT="$(EXT_CHECK_SCRIPT)" \
 	HEADLESS_SHELL_LOG="$(EXT_CHECK_OUT)/shell.log" HEADLESS_TIMEOUT=600 \
@@ -99,15 +111,15 @@ ext-check:
 # unit (not enabled) with its D-Bus activation file, and the Shell extension,
 # all under ~/.local/share and pointing at target/debug. GNOME Shell sees a
 # newly installed extension only after the next log out and in.
-dev-install: build
+dev-install: build extension
 	install -d "$(dir $(DEVEL_DESKTOP))" "$(dir $(DEVEL_BUS_SERVICE))" "$(SCHEMA_DIR)" \
 		"$(dir $(DEVEL_UNIT_FILE))" "$(DEVEL_EXT)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance.desktop.in" > "$(DEVEL_DESKTOP)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(DEVEL_SCHEMA)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.service.in" > "$(DEVEL_UNIT_FILE)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.dbus-service.in" > "$(DEVEL_BUS_SERVICE)"
-	$(FILL_DEVEL) "$(ROOT)/extension/metadata.json.in" > "$(DEVEL_EXT)/metadata.json"
-	install -m 644 "$(ROOT)"/extension/*.js "$(DEVEL_EXT)/"
+	rm -rf "$(DEVEL_EXT)" && install -d "$(DEVEL_EXT)"
+	install -m 644 "$(DEVEL_EXT_BUILD)"/* "$(DEVEL_EXT)/"
 	desktop-file-validate "$(DEVEL_DESKTOP)"
 	glib-compile-schemas --strict --dry-run "$(SCHEMA_DIR)"
 	glib-compile-schemas --strict "$(SCHEMA_DIR)"
