@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "netglance-recorder"
@@ -13,6 +14,12 @@ path = "src/main.rs"
 
 [dependencies]
 netglance-core.workspace = true
+jiff.workspace = true
+gio.workspace = true
+zbus.workspace = true
+rustix.workspace = true
+glib-unix.workspace = true
+futures-util.workspace = true
 
 [lints]
 workspace = true

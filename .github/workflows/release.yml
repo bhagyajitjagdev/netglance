@@ -1,0 +1,36 @@
+# Every merge into main that carries a new version releases it: this tags
+# the merge v<version> and makes a GitHub release with the notes from the
+# AppStream metadata. The tag's creation reaches Copr's webhook, which builds
+# the package from main (task 8.9).
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Tag and release a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 tools/version.py current)
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released; nothing to do"
+            exit 0
+          fi
+          python3 tools/version.py check
+          python3 tools/version.py notes > notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" \
+            --title "Netglance $version" --notes-file notes.md

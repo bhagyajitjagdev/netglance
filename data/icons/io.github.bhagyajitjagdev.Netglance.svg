@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#25aee0"/>
+      <stop offset="1" stop-color="#0c5fa3"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffa030"/>
+      <stop offset="1" stop-color="#e25c00"/>
+    </linearGradient>
+    <linearGradient id="perch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b5835a"/>
+      <stop offset="1" stop-color="#7a5536"/>
+    </linearGradient>
+    <clipPath id="body"><ellipse cx="47" cy="77" rx="28" ry="34" transform="rotate(-22 47 77)"/></clipPath>
+  </defs>
+  <!-- A kingfisher on its perch: it sits still above the stream and misses nothing. -->
+  <!-- The perch. -->
+  <rect x="6" y="106" width="116" height="12" rx="6" fill="url(#perch)"/>
+  <!-- The tail. -->
+  <path d="M27,90 L46,104 L21,123.500 Q14,126 12.500,119 Z" fill="#0a4f8c"/>
+  <!-- Body: orange underneath, blue over the back, a streak of light along the spine. -->
+  <ellipse cx="47" cy="77" rx="28" ry="34" transform="rotate(-22 47 77)" fill="url(#orange)"/>
+  <g clip-path="url(#body)">
+    <ellipse cx="30" cy="78" rx="27" ry="40" transform="rotate(-22 30 78)" fill="url(#blue)"/>
+    <ellipse cx="15" cy="76" rx="11" ry="34" transform="rotate(-22 15 76)" fill="#6fdcf5"/>
+  </g>
+  <!-- Feet. -->
+  <rect x="51" y="103" width="5.500" height="9" rx="2.750" fill="#e0452b"/>
+  <rect x="60" y="103" width="5.500" height="9" rx="2.750" fill="#e0452b"/>
+  <!-- Bill: dark above, warm below, so that it shows on any background. -->
+  <path d="M78,28 L125,43 Q126.500,45 125,46.500 L78,44 Z" fill="#2d3250"/>
+  <path d="M78,43 L125,45.500 Q126,46.500 124.500,47.500 L78,55 Z" fill="#e8502c"/>
+  <!-- Head, with its speckled crown, the white collar and the orange cheek. -->
+  <circle cx="62" cy="40" r="24" fill="url(#blue)"/>
+  <g fill="#8fe6fa" fill-opacity="0.8">
+    <circle cx="47" cy="30" r="1.500"/>
+    <circle cx="53" cy="23.500" r="1.500"/>
+    <circle cx="61" cy="20.500" r="1.500"/>
+    <circle cx="69" cy="22" r="1.500"/>
+    <circle cx="56" cy="30" r="1.500"/>
+    <circle cx="64" cy="27.500" r="1.500"/>
+    <circle cx="45" cy="38" r="1.500"/>
+  </g>
+  <path d="M39,49 C46,53 56,54 66,53 C74,52 80,53 84,56 C78,66 64,69 52,64 C45,61 40,56 39,49 Z" fill="#ffffff"/>
+  <ellipse cx="55" cy="45.500" rx="10.500" ry="6" transform="rotate(14 55 45.500)" fill="url(#orange)"/>
+  <!-- Eye. -->
+  <circle cx="69" cy="35" r="5.200" fill="#241f31"/>
+  <circle cx="70.800" cy="33.200" r="1.700" fill="#ffffff"/>
+</svg>

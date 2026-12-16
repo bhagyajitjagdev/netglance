@@ -1,0 +1,38 @@
+/* Netglance top bar and card. tools/ext-build.py writes stylesheet-dark.css
+ * and stylesheet-light.css from this, with each style's colours. Sizes are
+ * the mockup's (ui-mockup.html), relative to the Shell's 11 pt text. */
+
+/* The bar. Digits are tabular, so every digit has one width; each number and
+ * unit sits in a slot sized for its widest text (indicator.js). */
+.netglance-box { spacing: 0.9em; }
+.netglance-dir { spacing: 0.3em; }
+.netglance-text { font-feature-settings: "tnum"; }
+.netglance-num { text-align: right; }
+.netglance-unit { text-align: left; }
+.netglance-off { color: @DIM@; }
+
+/* The card. */
+.netglance-card { spacing: 0; min-width: 310px; }
+.netglance-section { padding: 0 0 2px 0; }
+.netglance-caption { color: @DIM@; font-size: 0.886em; }
+.netglance-today { spacing: 22px; font-size: 1.36em; font-weight: bold; font-feature-settings: "tnum"; }
+.netglance-chart { height: 72px; margin-top: 6px; -netglance-down: @DOWN@; -netglance-up: @UP@; }
+.netglance-days { spacing: 0; }
+.netglance-day { color: @DIM@; font-size: 0.82em; text-align: center; }
+.netglance-table { spacing: 3px; margin-top: 6px; font-feature-settings: "tnum"; }
+.netglance-row { spacing: 12px; }
+.netglance-head { color: @DIM@; font-size: 0.886em; }
+.netglance-cell { text-align: right; min-width: 5.5em; }
+.netglance-row-now { font-weight: bold; }
+.netglance-row-total { font-weight: bold; border-top: 1px solid @RULE@; padding-top: 6px; }
+.netglance-swatch { border-radius: 3px; width: 10px; height: 10px; }
+.netglance-swatch-down { background-color: @DOWN@; }
+.netglance-swatch-up { background-color: @UP@; }
+.netglance-detail { color: @DIM@; }
+
+/* A note at the top of the card: not recording, an update, a problem. */
+.netglance-note { spacing: 10px; }
+.netglance-note-icon { color: @WARN@; icon-size: 16px; margin-top: 2px; }
+.netglance-note-title { font-weight: bold; }
+.netglance-note-text { color: @DIM@; max-width: 284px; }
+.netglance-start { margin-top: 8px; padding: 6px 24px; border-radius: 8px; font-weight: bold; }

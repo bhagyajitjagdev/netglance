@@ -3,11 +3,13 @@ resolver = "3"
 members = ["crates/core", "crates/recorder", "crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/bhagyajitjagdev/netglance"
+# Not for crates.io: the crates are built together, by path.
+publish = false
 
 [workspace.dependencies]
 netglance-core = { path = "crates/core" }
@@ -15,11 +17,24 @@ netglance-core = { path = "crates/core" }
 # gnome_50 means GTK 4.22; v1_9 means libadwaita 1.9 (Fedora 44).
 gtk = { package = "gtk4", version = "0.11", features = ["gnome_50"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+# The recorder needs GLib (settings, main loop) without GTK. Same line as gtk4 0.11.
+gio = "0.22"
+# zbus 5 on async-io, never tokio. zbus 6 changed runtimes in October 2026;
+# moving to it later is a contained change because the proxies are written by hand.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+# Bundled, so every distribution gets the same SQLite (3.55 with this release).
+rusqlite = { version = "0.44", features = ["bundled"] }
+jiff = "1.1"
+# Clocks (CLOCK_BOOTTIME) and the recorder's lock file.
+rustix = { version = "1.1", features = ["time", "fs"] }
+# SIGTERM on the GLib main loop; gtk-rs keeps Unix-only calls in this crate.
+glib-unix = "0.22"
+# Iterating zbus signal streams.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.cargo]
-# Dependencies are fixed in Phase 0, ahead of their first use in Phases 1 and 2.
-# Set this to "deny" when Phase 2 ends, so a dependency nothing uses fails the gate.
-unused_dependencies = "allow"
+# A dependency nothing uses fails the gate. A crate adds one with its first use.
+unused_dependencies = "deny"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

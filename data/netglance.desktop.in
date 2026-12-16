@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=@NAME@
+Comment=Network speed and usage history
+Exec=@BINARY@
+Icon=@APP_ID@
+Terminal=false
+Type=Application
+Categories=GTK;GNOME;Network;Monitor;
+Keywords=network;speed;bandwidth;usage;data;traffic;
+StartupNotify=true
+DBusActivatable=true
