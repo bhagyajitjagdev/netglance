@@ -45,6 +45,9 @@ jobs:
       - run: for try in 1 2 3; do dnf -y install $FEDORA_DEPS && exit 0; sleep 30; done; exit 1
         shell: sh
       - uses: actions/checkout@v7
+      # dbus-daemon, the tests' private bus, will not start without a machine
+      # ID, which a container image does not have.
+      - run: systemd-machine-id-setup
       - run: make gate
 
   # The package: sources, RPMs, what they hold, and the validators that run

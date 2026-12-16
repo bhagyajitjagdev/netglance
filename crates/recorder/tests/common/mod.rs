@@ -179,12 +179,16 @@ impl PrivateBus {
             .arg(format!("--address=unix:path={}", socket.display()))
             .args(["--nofork", "--nopidfile", "--nosyslog"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(dir.join("bus.log")).expect("bus log"))
             .spawn()
             .expect("start the private bus: the tests need dbus-daemon (dnf install dbus-daemon)");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !socket.exists() {
-            assert!(Instant::now() < deadline, "the private bus did not start");
+            assert!(
+                Instant::now() < deadline,
+                "the private bus did not start: {}",
+                std::fs::read_to_string(dir.join("bus.log")).unwrap_or_default()
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let address = format!("unix:path={}", socket.display());
