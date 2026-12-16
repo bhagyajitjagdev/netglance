@@ -19,8 +19,30 @@ use crate::counters::Counters;
 use crate::engine::Saved;
 use crate::interfaces::Kind;
 
-/// The schema this build writes. A file with a higher number is refused.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The schema this build writes: version 1, then each step of
+/// `MIGRATIONS`. A file with a higher number is refused.
+pub const SCHEMA_VERSION: i64 = latest(MIGRATIONS);
+
+/// One step from the version before it to `to`: SQL run inside the
+/// migration's single transaction. A step adds tables, columns or indexes,
+/// or moves rows; it never drops a total.
+#[derive(Debug, Clone, Copy)]
+pub struct Migration {
+    pub to: i64,
+    pub sql: &'static str,
+}
+
+/// The steps after schema 1, oldest first. None yet: task 7.6 drills the
+/// machinery with a dummy step (`examples/migration_drill.rs`).
+pub const MIGRATIONS: &[Migration] = &[];
+
+/// The version a list of steps ends at.
+pub const fn latest(steps: &[Migration]) -> i64 {
+    match steps.last() {
+        Some(step) => step.to,
+        None => 1,
+    }
+}
 
 const SCHEMA_V1: &str = "
 BEGIN;
@@ -263,23 +285,32 @@ pub struct Store {
 impl Store {
     /// Opens the history file, creating it on first use.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::setup(Connection::open(path)?, true)
+        Self::open_with(path, MIGRATIONS)
+    }
+
+    /// Opens a file with these migration steps instead of the build's own:
+    /// for the migration drill and its tests.
+    pub fn open_with(path: &Path, migrations: &[Migration]) -> Result<Self, Error> {
+        Self::setup(Connection::open(path)?, Some(path), migrations)
     }
 
     /// A history kept in memory, for tests and for runs with no usable file.
     pub fn open_in_memory() -> Result<Self, Error> {
-        Self::setup(Connection::open_in_memory()?, false)
+        Self::setup(Connection::open_in_memory()?, None, MIGRATIONS)
     }
 
-    fn setup(conn: Connection, wal: bool) -> Result<Self, Error> {
+    fn setup(
+        mut conn: Connection,
+        file: Option<&Path>,
+        migrations: &[Migration],
+    ) -> Result<Self, Error> {
+        let wal = file.is_some();
+        let known = latest(migrations);
         conn.busy_timeout(Duration::from_secs(5))?;
         let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // Checked before anything writes, so a newer file stays as it is.
-        if found > SCHEMA_VERSION {
-            return Err(Error::NewerSchema {
-                found,
-                known: SCHEMA_VERSION,
-            });
+        if found > known {
+            return Err(Error::NewerSchema { found, known });
         }
         if wal {
             // Damage is found here, before anything writes to the file, and
@@ -308,7 +339,78 @@ impl Store {
         if found == 0 {
             conn.execute_batch(SCHEMA_V1)?;
         }
+        let from = found.max(1);
+        if from < known {
+            // A file that already held history is copied first; a new one
+            // has nothing to lose.
+            let backup = match file {
+                Some(path) if found > 0 => Some(Self::backup_before_migration(&conn, path, found)?),
+                _ => None,
+            };
+            Self::migrate(&mut conn, from, migrations, backup.as_deref())?;
+        }
         Ok(Self { conn })
+    }
+
+    /// `backup/history-v{version}-{time}.sqlite3` beside the history.
+    fn backup_before_migration(
+        conn: &Connection,
+        path: &Path,
+        version: i64,
+    ) -> Result<std::path::PathBuf, Error> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = path.with_file_name("backup");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| Error::BadPath(dir.clone()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut target = dir.join(format!("history-v{version}-{now}.sqlite3"));
+        let mut n = 1;
+        while target.exists() {
+            target = dir.join(format!("history-v{version}-{now}-{n}.sqlite3"));
+            n += 1;
+        }
+        let text = target
+            .to_str()
+            .ok_or_else(|| Error::BadPath(target.clone()))?;
+        conn.execute("VACUUM INTO ?1", [text])?;
+        Ok(target)
+    }
+
+    /// Every step after `from`, and an event saying so, in one transaction:
+    /// a step that fails leaves the file at `from`.
+    fn migrate(
+        conn: &mut Connection,
+        from: i64,
+        migrations: &[Migration],
+        backup: Option<&Path>,
+    ) -> Result<(), Error> {
+        let tx = conn.transaction()?;
+        for step in migrations.iter().filter(|m| m.to > from) {
+            tx.execute_batch(step.sql)?;
+            tx.pragma_update(None, "user_version", step.to)?;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let detail = match backup.and_then(Path::file_name) {
+            Some(name) => format!(
+                "{from} to {}; backup {}",
+                latest(migrations),
+                name.to_string_lossy()
+            ),
+            None => format!("{from} to {}", latest(migrations)),
+        };
+        tx.execute(
+            "INSERT INTO event (ts, kind, iface, detail) VALUES (?1, 'migration', NULL, ?2)",
+            params![now, detail],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The schema version of the open file.
@@ -1192,6 +1294,147 @@ pub(crate) mod tests {
             })
             .expect("commit");
         assert_eq!(store.events().expect("events"), events);
+    }
+
+    /// A schema 1 file holding a day of Wi-Fi; returns its totals.
+    fn v1_with_history(folder: &Folder) -> Counters {
+        let mut pending = Pending::default();
+        let wifi = Slot::new("wlan0", None);
+        pending.add(
+            1_797_000_000,
+            "2026-12-16",
+            &wifi,
+            Counters { rx: 5000, tx: 300 },
+        );
+        pending.add(
+            1_797_000_300,
+            "2026-12-16",
+            &wifi,
+            Counters { rx: 7000, tx: 900 },
+        );
+        let ifaces = [IfaceInfo {
+            name: "wlan0".into(),
+            kind: Kind::Wifi,
+            usb: false,
+        }];
+        let mut store = Store::open_with(&folder.file(), &[]).expect("open");
+        store
+            .commit(&Batch {
+                now: 1_797_000_400,
+                pending: Some(&pending),
+                state: &[],
+                ifaces: &ifaces,
+                networks: &[],
+                events: &[],
+            })
+            .expect("commit");
+        assert_eq!(store.schema_version().expect("version"), 1);
+        sum_days(&store)
+    }
+
+    const DUMMY: &[Migration] = &[Migration {
+        to: 2,
+        sql: "ALTER TABLE event ADD COLUMN drill TEXT; CREATE TABLE drill (id INTEGER PRIMARY KEY) STRICT;",
+    }];
+
+    fn backups(folder: &Folder) -> Vec<PathBuf> {
+        std::fs::read_dir(folder.0.join("backup"))
+            .map(|d| {
+                d.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| x == "sqlite3"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_migration_backs_up_first_and_keeps_every_total() {
+        let folder = Folder::new();
+        let before = v1_with_history(&folder);
+        let store = Store::open_with(&folder.file(), DUMMY).expect("migrate");
+        assert_eq!(store.schema_version().expect("version"), 2);
+        assert_eq!(sum_days(&store), before);
+        let detail: String = store
+            .conn
+            .query_row(
+                "SELECT detail FROM event WHERE kind = 'migration'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("event");
+        assert!(detail.starts_with("1 to 2; backup history-v1-"), "{detail}");
+        // The backup is the file as it was, at schema 1.
+        let found = backups(&folder);
+        assert_eq!(found.len(), 1);
+        let copy =
+            Connection::open_with_flags(&found[0], rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("backup");
+        let version: i64 = copy
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(version, 1);
+        let (rx, tx): (i64, i64) = copy
+            .query_row("SELECT sum(rx), sum(tx) FROM daily", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("sums");
+        let as_u64 = |v: i64| u64::try_from(v).expect("positive");
+        assert_eq!(
+            Counters {
+                rx: as_u64(rx),
+                tx: as_u64(tx)
+            },
+            before
+        );
+        // Opened again, nothing more happens.
+        drop(store);
+        let again = Store::open_with(&folder.file(), DUMMY).expect("again");
+        assert_eq!(sum_days(&again), before);
+        assert_eq!(backups(&folder).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_file_as_it_was() {
+        let folder = Folder::new();
+        let before = v1_with_history(&folder);
+        let broken = [
+            Migration {
+                to: 2,
+                sql: "CREATE TABLE drill (id INTEGER PRIMARY KEY) STRICT;",
+            },
+            Migration {
+                to: 3,
+                sql: "ALTER TABLE no_such_table ADD COLUMN x TEXT;",
+            },
+        ];
+        assert!(Store::open_with(&folder.file(), &broken).is_err());
+        let store = Store::open_with(&folder.file(), &[]).expect("open");
+        assert_eq!(store.schema_version().expect("version"), 1);
+        assert_eq!(sum_days(&store), before);
+        let tables: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'drill'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("tables");
+        assert_eq!(tables, 0, "the first step was rolled back too");
+        assert_eq!(backups(&folder).len(), 1, "the backup was made first");
+    }
+
+    #[test]
+    fn a_new_file_starts_at_the_latest_version_without_a_backup() {
+        let folder = Folder::new();
+        let store = Store::open_with(&folder.file(), DUMMY).expect("new");
+        assert_eq!(store.schema_version().expect("version"), 2);
+        assert!(backups(&folder).is_empty());
+        // And a build that knows only schema 1 leaves it alone.
+        drop(store);
+        let Err(e) = Store::open_with(&folder.file(), &[]) else {
+            panic!("a newer file opened");
+        };
+        assert_eq!(e.health(), crate::contract::Health::NewerHistory);
     }
 
     #[test]
