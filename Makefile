@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate schema dbus ui-dump ext-check dev-install dev-uninstall
+.PHONY: build gate test-ns schema dbus ui-dump ext-check dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -42,6 +42,11 @@ build:
 # Run after every task: format check, clippy with warnings as errors, tests.
 gate:
 	cd "$(ROOT)" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+
+# The recorder against real kernel counters inside a private user, network
+# and mount namespace. Skipped where user namespaces are unavailable.
+test-ns: build
+	"$(ROOT)/tools/test-ns.sh"
 
 # Regenerates the settings schema template from the key table in
 # crates/core/src/settings.rs. The gate fails while the two differ.
