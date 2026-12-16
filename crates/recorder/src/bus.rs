@@ -198,6 +198,7 @@ impl Panel {
             }
             state.service.set_scope(scope);
         }
+        crate::settings::write_source(id);
         self.source_changed(&emitter).await?;
         self.source_label_changed(&emitter).await?;
         Ok(())
@@ -317,32 +318,57 @@ impl History {
     }
 }
 
-/// Announces what changed after a wake-up: a write (`HistoryChanged`), the
-/// health, and the interface list.
-pub async fn announce(
-    conn: zbus::Connection,
-    changed_day: Option<String>,
-    health: bool,
-    interfaces: bool,
-) {
+/// What changed, to announce on the bus.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Changes {
+    /// A write, with its local day: `HistoryChanged`.
+    pub day: Option<String>,
+    pub health: bool,
+    pub interfaces: bool,
+    /// `Show`.
+    pub show: bool,
+    /// `UnitSamples`.
+    pub units: bool,
+    /// `Source` and `SourceLabel`.
+    pub source: bool,
+}
+
+impl Changes {
+    pub fn any(&self) -> bool {
+        *self != Changes::default()
+    }
+}
+
+/// Sends the signals for what changed.
+pub async fn announce(conn: zbus::Connection, changes: Changes) {
     let path = contract::object_path();
-    let Ok(iface) = conn
-        .object_server()
-        .interface::<_, History>(path.as_str())
-        .await
-    else {
-        return;
-    };
-    let emitter = iface.signal_emitter();
+    let server = conn.object_server();
     let mut sent = Ok(());
-    if let Some(day) = changed_day {
-        sent = sent.and(History::history_changed(emitter, &day).await);
+    if let Ok(history) = server.interface::<_, History>(path.as_str()).await {
+        let emitter = history.signal_emitter();
+        if let Some(day) = &changes.day {
+            sent = sent.and(History::history_changed(emitter, day).await);
+        }
+        if changes.health {
+            sent = sent.and(history.get().await.health_changed(emitter).await);
+        }
+        if changes.interfaces {
+            sent = sent.and(history.get().await.interfaces_changed(emitter).await);
+        }
     }
-    if health {
-        sent = sent.and(iface.get().await.health_changed(emitter).await);
-    }
-    if interfaces {
-        sent = sent.and(iface.get().await.interfaces_changed(emitter).await);
+    if let Ok(panel) = server.interface::<_, Panel>(path.as_str()).await {
+        let emitter = panel.signal_emitter();
+        let panel = panel.get().await;
+        if changes.show {
+            sent = sent.and(panel.show_changed(emitter).await);
+        }
+        if changes.units {
+            sent = sent.and(panel.unit_samples_changed(emitter).await);
+        }
+        if changes.source {
+            sent = sent.and(panel.source_changed(emitter).await);
+            sent = sent.and(panel.source_label_changed(emitter).await);
+        }
     }
     if let Err(e) = sent {
         crate::log::warning(&format!("cannot announce a change: {e}"));

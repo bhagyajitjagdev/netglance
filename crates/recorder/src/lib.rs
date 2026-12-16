@@ -6,13 +6,17 @@
 //!   minutes of speeds, and the top bar's text.
 //! - `service`: the running recorder without its main loop: samples and commits.
 //! - `saving`: where the history lives, and the one-writer lock.
+//! - `settings`: the GSettings keys the recorder follows.
 //! - `bus`: the D-Bus interfaces.
+//! - `daemon`: the main thread's timer, settings and signals.
 //! - `log`: messages for the journal.
 
 pub mod bus;
+pub mod daemon;
 pub mod live;
 pub mod log;
 pub mod saving;
 pub mod service;
+pub mod settings;
 pub mod sources;
 pub mod trace;

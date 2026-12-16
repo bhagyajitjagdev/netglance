@@ -50,6 +50,29 @@ impl Scratch {
         symlink(dir.join("root/devices/eth0"), net.join("device")).expect("link");
         std::fs::write(dir.join("root/proc/sys/kernel/random/boot_id"), "it-boot\n")
             .expect("boot id");
+        // The settings schema, compiled here: the recorder never finds the
+        // owner's installed one, nor reads the owner's settings.
+        let schemas = dir.join("schemas");
+        for sub in ["schemas", "xdg-data", "xdg-dirs", "config"] {
+            std::fs::create_dir_all(dir.join(sub)).expect("folder");
+        }
+        let xml = include_str!("../../../../data/netglance.gschema.xml.in")
+            .replace("@APP_ID@", netglance_core::APP_ID)
+            .replace(
+                "@SCHEMA_PATH@",
+                "/io/github/bhagyajitjagdev/Netglance/Test/",
+            );
+        std::fs::write(
+            schemas.join(format!("{}.gschema.xml", netglance_core::APP_ID)),
+            xml,
+        )
+        .expect("schema");
+        let compiled = Command::new("glib-compile-schemas")
+            .arg("--strict")
+            .arg(&schemas)
+            .status()
+            .expect("glib-compile-schemas");
+        assert!(compiled.success());
         let scratch = Scratch(dir);
         scratch.counters(Counters::default());
         scratch
@@ -75,6 +98,29 @@ impl Scratch {
             c.rx, c.tx
         );
         std::fs::write(self.0.join("root/proc/net/dev"), text).expect("net dev");
+    }
+
+    /// The environment that keeps GSettings inside the scratch folder, with
+    /// the given backend (`memory`, or `keyfile` to change keys from outside).
+    pub fn settings_env(&self, cmd: &mut Command, backend: &str) {
+        cmd.env("GSETTINGS_SCHEMA_DIR", self.0.join("schemas"))
+            .env("GSETTINGS_BACKEND", backend)
+            .env("XDG_DATA_HOME", self.0.join("xdg-data"))
+            .env("XDG_DATA_DIRS", self.0.join("xdg-dirs"))
+            .env("XDG_CONFIG_HOME", self.0.join("config"));
+    }
+
+    /// `gsettings ARGS` against the scratch key file.
+    pub fn gsettings(&self, args: &[&str]) -> String {
+        let mut cmd = Command::new("gsettings");
+        self.settings_env(&mut cmd, "keyfile");
+        let out = cmd.args(args).output().expect("gsettings");
+        assert!(
+            out.status.success(),
+            "gsettings {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
     /// Writes a trace and returns its path.
@@ -202,6 +248,7 @@ pub fn command(s: &Scratch, bus: Option<&PrivateBus>) -> Command {
         )
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    s.settings_env(&mut cmd, "memory");
     cmd
 }
 

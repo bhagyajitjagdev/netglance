@@ -13,10 +13,10 @@ use netglance_core::days::{day_bounds, day_key, last_days, local_date};
 use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
 use netglance_core::queries::{self, Cover};
-use netglance_core::scope::Scope;
+use netglance_core::scope::{Membership, Scope};
 use netglance_core::store::{self, Batch, EventRow, IfaceInfo, Store};
 
-use crate::live::{Live, Outcome};
+use crate::live::{Display, Live, Outcome};
 use crate::log;
 use crate::sources::Source;
 
@@ -166,7 +166,14 @@ pub struct Service {
     changed_day: Option<String>,
     /// Where a backup goes before history is cleared.
     backup_dir: Option<PathBuf>,
+    /// Days of 5-minute detail to keep; -1 keeps it for ever.
+    retention_days: i32,
+    /// Monotonic time of the last prune.
+    pruned_at: Option<u64>,
 }
+
+/// How often old detail is pruned.
+const PRUNE_EVERY_NS: u64 = 86_400 * 1_000_000_000;
 
 impl Service {
     /// Starts from what the history saved, takes the first sample and
@@ -192,6 +199,8 @@ impl Service {
             health: Health::Ok,
             changed_day: None,
             backup_dir: None,
+            retention_days: -1,
+            pruned_at: None,
         };
         service.wake();
         service.commit();
@@ -212,6 +221,43 @@ impl Service {
 
     pub fn set_commit_every(&mut self, every: Duration) {
         self.commit_every = every;
+    }
+
+    pub fn set_display(&mut self, display: Display) {
+        self.live.set_display(display);
+    }
+
+    /// The user's switches for "All".
+    pub fn set_membership(&mut self, membership: Membership) {
+        let known = self.source.known();
+        self.live.set_membership(membership, &known);
+    }
+
+    /// Days of 5-minute detail to keep (-1: for ever). Pruning runs at the
+    /// next wake-up, then once a day.
+    pub fn set_retention(&mut self, days: i32) {
+        self.retention_days = days;
+        self.pruned_at = None;
+    }
+
+    fn maybe_prune(&mut self) {
+        if self.retention_days < 0
+            || self
+                .pruned_at
+                .is_some_and(|at| self.mono_ns.saturating_sub(at) < PRUNE_EVERY_NS)
+        {
+            return;
+        }
+        self.pruned_at = Some(self.mono_ns);
+        let cutoff = self.utc_s - i64::from(self.retention_days) * 86_400;
+        match self.store.prune(cutoff, self.utc_s) {
+            Ok(0) => {}
+            Ok(n) => log::info(&format!(
+                "removed {n} five-minute rows older than {} days; daily totals are kept",
+                self.retention_days
+            )),
+            Err(e) => log::warning(&format!("cannot remove old detail: {e}")),
+        }
     }
 
     pub fn set_backup_dir(&mut self, dir: PathBuf) {
@@ -436,6 +482,7 @@ impl Service {
         if due && self.committed_at.is_some() {
             self.commit();
         }
+        self.maybe_prune();
         Some(outcome)
     }
 

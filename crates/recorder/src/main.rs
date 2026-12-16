@@ -18,13 +18,14 @@ use netglance_core::interfaces::Role;
 use netglance_core::json::{number, optional, quote};
 use netglance_core::scope::Membership;
 use netglance_core::store::Store;
-use zbus::object_server::SignalEmitter;
 
 use netglance_recorder::bus::{self, History, Panel};
+use netglance_recorder::daemon;
 use netglance_recorder::live::{Live, Outcome};
 use netglance_recorder::log;
 use netglance_recorder::saving::{self, Lock, LockError};
 use netglance_recorder::service::Service;
+use netglance_recorder::settings;
 use netglance_recorder::sources::{self, Known};
 
 /// Linux signal numbers.
@@ -260,13 +261,15 @@ fn run() -> ExitCode {
             None
         }
     };
-    let emitter = conn.as_ref().and_then(|c| {
-        SignalEmitter::new(c, contract::object_path())
-            .ok()
-            .map(SignalEmitter::into_owned)
-    });
     if let Some(conn) = &conn {
         glib::spawn_future_local(bus::forget_vanished(conn.clone(), shared.clone()));
+    }
+    let settings = settings::open();
+    if settings.is_none() {
+        log::warning(&format!(
+            "the settings schema {} is not installed; using the defaults",
+            netglance_core::APP_ID
+        ));
     }
 
     let recorded = bus::lock(&shared)
@@ -282,58 +285,7 @@ fn run() -> ExitCode {
         path.display()
     ));
     let main_loop = glib::MainLoop::new(Some(&context), false);
-    // GLib sets each next wake-up from the moment the last one ran, so a
-    // late tick is followed by a full interval, never by a burst to catch up;
-    // the engine measures the time that really passed.
-    let interval = Duration::from_millis(1000);
-    let _timer = glib::timeout_add_local(interval, {
-        let shared = shared.clone();
-        let conn = conn.clone();
-        let mut health = bus::lock(&shared).service.health();
-        move || {
-            let (bar, refreshed, changed_day, now) = {
-                let mut state = bus::lock(&shared);
-                let outcome = state.service.wake();
-                let refreshed = outcome.as_ref().is_some_and(|o| o.refreshed);
-                let bar = outcome.and_then(|o| o.bar);
-                (
-                    bar,
-                    refreshed,
-                    state.service.take_changed_day(),
-                    state.service.health(),
-                )
-            };
-            let health_changed = std::mem::replace(&mut health, now) != now;
-            if let Some(conn) = &conn
-                && (changed_day.is_some() || health_changed || refreshed)
-            {
-                glib::spawn_future_local(bus::announce(
-                    conn.clone(),
-                    changed_day,
-                    health_changed,
-                    refreshed,
-                ));
-            }
-            if let (Some(bar), Some(emitter)) = (bar, emitter.clone()) {
-                glib::spawn_future_local(async move {
-                    let sent = Panel::tick(
-                        &emitter,
-                        bar.rx_bps,
-                        bar.tx_bps,
-                        &bar.rx_number,
-                        &bar.rx_unit,
-                        &bar.tx_number,
-                        &bar.tx_unit,
-                    )
-                    .await;
-                    if let Err(e) = sent {
-                        log::warning(&format!("cannot send a Tick: {e}"));
-                    }
-                });
-            }
-            glib::ControlFlow::Continue
-        }
-    });
+    let app = daemon::start(shared, conn, settings);
     for signal in [SIGTERM, SIGINT] {
         let main_loop = main_loop.clone();
         glib_unix::unix_signal_add_local(signal, move || {
@@ -344,9 +296,7 @@ fn run() -> ExitCode {
     main_loop.run();
 
     // A last sample, so the bytes since the last tick are saved too.
-    let mut state = bus::lock(&shared);
-    state.service.wake();
-    let saved = state.service.commit();
+    let saved = daemon::shutdown(&app);
     log::info(if saved {
         "stopped; everything counted is saved"
     } else {
