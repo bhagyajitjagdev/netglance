@@ -303,6 +303,17 @@ fn run() -> ExitCode {
         path.display()
     ));
     let main_loop = glib::MainLoop::new(Some(&context), false);
+    if let Some(conn) = &conn {
+        let main_loop = main_loop.clone();
+        let conn = conn.clone();
+        glib::spawn_future_local(async move {
+            bus::until_lost(&conn).await;
+            log::info(
+                "the session bus went away; saving and stopping, to start again on the new one",
+            );
+            main_loop.quit();
+        });
+    }
     let app = daemon::start(shared, conn, settings);
     for signal in [SIGTERM, SIGINT] {
         let main_loop = main_loop.clone();

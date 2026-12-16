@@ -265,6 +265,26 @@ impl Panel {
     }
 }
 
+/// Returns when the recorder's name is lost or the connection closes:
+/// the session bus has gone away (GNOME stops it at every logout).
+pub async fn until_lost(conn: &zbus::Connection) {
+    let Ok(proxy) = fdo::DBusProxy::new(conn).await else {
+        return;
+    };
+    let Ok(mut lost) = proxy.receive_name_lost().await else {
+        return;
+    };
+    while let Some(signal) = lost.next().await {
+        if signal
+            .args()
+            .is_ok_and(|a| a.name().as_str() == contract::BUS_NAME)
+        {
+            return;
+        }
+    }
+    // The stream ends when the connection closes.
+}
+
 /// Forgets attached clients whose bus name has gone, for when a client
 /// ends without saying so.
 pub async fn forget_vanished(conn: zbus::Connection, shared: Shared) {

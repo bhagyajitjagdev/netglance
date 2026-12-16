@@ -6,8 +6,12 @@ Documentation=https://github.com/bhagyajitjagdev/netglance
 Type=dbus
 BusName=@BUS_NAME@
 ExecStart=@RECORDER@
-Restart=on-failure
-RestartSec=5
+# Always, not on-failure: GNOME stops the user bus at every logout, and the
+# recorder then saves and exits cleanly; it must come back on the new bus.
+Restart=always
+RestartSec=2
+# Status 3: another recorder already writes the history. Not a reason to retry.
+RestartPreventExitStatus=3
 NoNewPrivileges=yes
 
 [Install]
