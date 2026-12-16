@@ -87,6 +87,9 @@ pub enum Error {
     },
     /// A path SQLite cannot be given (not valid UTF-8).
     BadPath(std::path::PathBuf),
+    /// SQLite's quick check found damage (its first finding); the file is
+    /// left as it is.
+    Damaged(String),
 }
 
 impl From<rusqlite::Error> for Error {
@@ -104,6 +107,7 @@ impl fmt::Display for Error {
                 "the history was written by a newer Netglance (schema {found}, this one knows {known})"
             ),
             Error::BadPath(p) => write!(f, "cannot use the path {}", p.display()),
+            Error::Damaged(found) => write!(f, "the history is damaged ({found})"),
         }
     }
 }
@@ -118,6 +122,7 @@ impl Error {
         match self {
             Error::NewerSchema { .. } => Health::NewerHistory,
             Error::BadPath(_) => Health::WriteFailed,
+            Error::Damaged(_) => Health::Damaged,
             Error::Sqlite(e) => match e.sqlite_error_code() {
                 Some(ErrorCode::DiskFull) => Health::DiskFull,
                 Some(ErrorCode::ReadOnly | ErrorCode::PermissionDenied | ErrorCode::CannotOpen) => {
@@ -275,6 +280,20 @@ impl Store {
                 found,
                 known: SCHEMA_VERSION,
             });
+        }
+        if wal {
+            // Damage is found here, before anything writes to the file, and
+            // not at whichever later commit first touches the broken page.
+            let verdict: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if verdict != "ok" {
+                // One line, without SQLite's "*** in database main ***".
+                let found: Vec<&str> = verdict
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("***"))
+                    .collect();
+                return Err(Error::Damaged(found.join("; ")));
+            }
         }
         if found == 0 {
             // Only takes effect before the first table exists.
@@ -1173,6 +1192,47 @@ pub(crate) mod tests {
             })
             .expect("commit");
         assert_eq!(store.events().expect("events"), events);
+    }
+
+    #[test]
+    fn a_damaged_page_is_found_at_open_and_the_file_is_left_alone() {
+        let folder = Folder::new();
+        {
+            let mut pending = Pending::default();
+            pending.add(
+                1_797_000_000,
+                "2026-12-16",
+                &Slot::new("wlan0", None),
+                Counters { rx: 5000, tx: 300 },
+            );
+            let ifaces = [IfaceInfo {
+                name: "wlan0".into(),
+                kind: Kind::Wifi,
+                usb: false,
+            }];
+            let mut store = Store::open(&folder.file()).expect("open");
+            store
+                .commit(&Batch {
+                    now: 1_797_000_100,
+                    pending: Some(&pending),
+                    state: &[],
+                    ifaces: &ifaces,
+                    networks: &[],
+                    events: &[],
+                })
+                .expect("commit");
+            store.checkpoint().expect("checkpoint");
+        }
+        // Every page after the first (the header and the schema) overwritten.
+        let mut bytes = std::fs::read(folder.file()).expect("read");
+        assert!(bytes.len() > 4096);
+        bytes[4096..].fill(0xA5);
+        std::fs::write(folder.file(), &bytes).expect("write");
+        let Err(e) = Store::open(&folder.file()) else {
+            panic!("a damaged file opened");
+        };
+        assert_eq!(e.health(), crate::contract::Health::Damaged, "{e}");
+        assert_eq!(std::fs::read(folder.file()).expect("again"), bytes);
     }
 
     #[test]

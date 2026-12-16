@@ -785,6 +785,18 @@ impl Service {
                     log::error(&format!("cannot write the history: {e}"));
                 }
                 self.health = e.health();
+                // A damaged file is let go, so that it is left as it is and
+                // a file put in its place is opened at the next try. A full
+                // disk or a failed write keeps the file: space can come back.
+                if self.health == Health::Damaged
+                    && let Ok(stand_in) = Store::open_in_memory()
+                {
+                    log::error(
+                        "the history is damaged; counting in memory and trying again every interval",
+                    );
+                    self.store = stand_in;
+                    self.persistent = false;
+                }
                 // Try again after another interval, not at every sample.
                 self.committed_at = Some(self.mono_ns);
                 false

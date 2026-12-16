@@ -35,7 +35,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate test-ns schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
+.PHONY: build gate test-ns failure-drill schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -48,6 +48,14 @@ gate:
 # and mount namespace. Skipped where user namespaces are unavailable.
 test-ns: build
 	"$(ROOT)/tools/test-ns.sh"
+
+# Task 7.7: the recorder on a full disk and on a damaged history, inside a
+# private namespace, bus and compositor (tools/failure-drill.sh).
+failure-drill: build
+	rm -rf "$(ROOT)/target/failure-drill" && install -d "$(ROOT)/target/failure-drill/schemas"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(ROOT)/target/failure-drill/schemas/$(DEVEL_ID).gschema.xml"
+	glib-compile-schemas --strict "$(ROOT)/target/failure-drill/schemas"
+	APP_ID=$(DEVEL_ID) SCHEMAS="$(ROOT)/target/failure-drill/schemas" "$(ROOT)/tools/failure-drill.sh"
 
 # Regenerates the settings schema template from the key table in
 # crates/core/src/settings.rs. The gate fails while the two differ.
