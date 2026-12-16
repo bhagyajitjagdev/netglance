@@ -105,7 +105,11 @@ fn tile(name: &str) -> (gtk::Box, Tile) {
         up: label("↑ –", &["caption"]),
     };
     b.append(&t.total);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    // Wraps to two lines when the tile is narrow, so four fit in a row.
+    let line = adw::WrapBox::builder()
+        .child_spacing(12)
+        .line_spacing(2)
+        .build();
     line.append(&keyed("down", &t.down));
     line.append(&keyed("up", &t.up));
     b.append(&line);
@@ -182,23 +186,26 @@ pub fn new(app: Option<&adw::Application>, source: Rc<dyn DataSource>) -> Window
     head.append(&title);
     head.append(&subtitle);
 
-    let tiles_box = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
+    // Four tiles in one row, or two rows of two in a narrow window: two
+    // fixed pairs, so the row never breaks three and one.
+    let tiles_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
         .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(4)
-        .column_spacing(12)
-        .row_spacing(12)
         .build();
     let mut tiles = Vec::new();
-    for name in ["Today", "Last 7 days", "Last 30 days", "This month"] {
-        let (w, t) = tile(name);
-        let child = gtk::FlowBoxChild::builder()
-            .child(&w)
-            .focusable(false)
+    for pair in [["Today", "Last 7 days"], ["Last 30 days", "This month"]] {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .homogeneous(true)
             .build();
-        tiles_box.append(&child);
-        tiles.push(t);
+        for name in pair {
+            let (w, t) = tile(name);
+            row.append(&w);
+            tiles.push(t);
+        }
+        tiles_box.append(&row);
     }
 
     let chart_title = label("", &["heading"]);
@@ -258,8 +265,9 @@ pub fn new(app: Option<&adw::Application>, source: Rc<dyn DataSource>) -> Window
     body.append(&row);
     body.append(&table_card);
     let clamp = adw::Clamp::builder()
-        .maximum_size(1100)
-        .tightening_threshold(900)
+        // Grows with the window, slowly above 1100 px, up to 1400.
+        .maximum_size(1400)
+        .tightening_threshold(1100)
         .child(&body)
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
@@ -304,6 +312,11 @@ pub fn new(app: Option<&adw::Application>, source: Rc<dyn DataSource>) -> Window
         Some(&gtk::Orientation::Vertical.to_value()),
     );
     narrow.add_setter(&now_card, "width-request", Some(&(-1).to_value()));
+    narrow.add_setter(
+        &tiles_box,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
     narrow.add_setter(&range, "visible", Some(&false.to_value()));
     narrow.add_setter(&body, "margin-start", Some(&12.to_value()));
     narrow.add_setter(&body, "margin-end", Some(&12.to_value()));

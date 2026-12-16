@@ -76,7 +76,7 @@ dbus:
 	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_dbus -- data/dbus
 
 UI_SURFACES := window window-day window-month window-year window-february window-dst \
-	window-narrow window-empty window-off window-notice
+	window-narrow window-medium window-wide window-empty window-off window-notice
 
 # Renders every window surface with the mockup's fixture in dark and light
 # (and the main one in high contrast) into target/ui-dump/, inside one
@@ -84,7 +84,7 @@ UI_SURFACES := window window-day window-month window-year window-february window
 ui-dump: build
 	cd "$(ROOT)" && cargo build -q -p netglance-recorder
 	rm -rf "$(ROOT)/target/ui-dump" && install -d "$(ROOT)/target/ui-dump"
-	"$(ROOT)/tools/headless.sh" sh -c 'set -e; for s in $(UI_SURFACES); do for v in dark light; do \
+	HEADLESS_MONITOR=1920x1080 "$(ROOT)/tools/headless.sh" sh -c 'set -e; for s in $(UI_SURFACES); do for v in dark light; do \
 		"$(DEVEL_BIN)" --dump-ui $$s-$$v "$(ROOT)/target/ui-dump/$$s-$$v.png"; done; done; \
 		"$(DEVEL_BIN)" --dump-ui window-hc "$(ROOT)/target/ui-dump/window-hc.png"; \
 		"$(DEVEL_BIN)" --check-ui; APP_ID=$(DEVEL_ID) BIN="$(DEVEL_BIN)" sh "$(ROOT)/tools/app-check.sh"; \

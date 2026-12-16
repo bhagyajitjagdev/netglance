@@ -24,6 +24,8 @@ pub const SURFACES: &[&str] = &[
     "window-february",
     "window-dst",
     "window-narrow",
+    "window-medium",
+    "window-wide",
     "window-empty",
     "window-off",
     "window-notice",
@@ -108,9 +110,8 @@ fn build(surface: &str) -> Option<gtk::Window> {
         _ => FixtureState::Data,
     };
     let (period, anchor, tz) = match surface {
-        "window" | "window-narrow" | "window-empty" | "window-off" | "window-notice" => {
-            (Period::Week, TODAY, TimeZone::UTC)
-        }
+        "window" | "window-narrow" | "window-medium" | "window-wide" | "window-empty"
+        | "window-off" | "window-notice" => (Period::Week, TODAY, TimeZone::UTC),
         "window-day" => (Period::Day, TODAY, TimeZone::UTC),
         "window-month" => (Period::Month, TODAY, TimeZone::UTC),
         "window-year" => (Period::Year, TODAY, TimeZone::UTC),
@@ -125,6 +126,12 @@ fn build(surface: &str) -> Option<gtk::Window> {
     };
     let window = crate::window::new(None, FixtureSource::new(state, tz));
     window.show(period, anchor);
+    if surface == "window-medium" {
+        window.window.set_default_size(900, 760);
+    }
+    if surface == "window-wide" {
+        window.window.set_default_size(1590, 820);
+    }
     if surface == "window-narrow" {
         window.window.set_default_size(400, 900);
         window.show_content();
