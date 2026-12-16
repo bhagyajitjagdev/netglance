@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate test-ns schema dbus extension ui-dump ext-check dev-install dev-uninstall
+.PHONY: build gate test-ns schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -63,6 +63,11 @@ extension:
 	gnome-extensions pack --force --out-dir "$(ROOT)/target/extension" "$(DEVEL_EXT_BUILD)" \
 		--extra-source=card.js --extra-source=client.js --extra-source=indicator.js \
 		--extra-source=constants.js --extra-source=dbus.js >/dev/null
+
+# The release extension's folder, for install-data.
+extension-release:
+	python3 -I "$(ROOT)/tools/ext-build.py" "$(REL_EXT_BUILD)" "$(RELEASE_ID)" "$(RELEASE_UUID)" \
+		"Netglance" "$(VERSION)"
 
 # Regenerates the D-Bus introspection files in data/dbus/ from the contract
 # in crates/core/src/contract.rs. The gate fails while they differ.
@@ -142,5 +147,77 @@ dev-uninstall:
 	  fi; \
 	fi
 	-@rmdir "$(DATA_HOME)/systemd/user" "$(DATA_HOME)/systemd" 2>/dev/null
+	@$(RELOAD_SYSTEMD)
+	@$(RELOAD_BUS)
+
+# The daily build: release application ID, installed under PREFIX. Each
+# build has its own names, settings and history; the development build uses
+# the .Devel ID and runs from target/debug (dev-install).
+PREFIX       ?= $(HOME)/.local
+DESTDIR      ?=
+D            := $(DESTDIR)
+RELEASE_ID   := io.github.bhagyajitjagdev.Netglance
+RELEASE_PATH := /io/github/bhagyajitjagdev/Netglance/
+RELEASE_UUID := netglance@bhagyajitjagdev.github.io
+BINDIR       := $(PREFIX)/bin
+LIBEXECDIR   := $(PREFIX)/libexec
+DATADIR      := $(PREFIX)/share
+USERUNITDIR  ?= $(DATADIR)/systemd/user
+REL_RECORDER := $(LIBEXECDIR)/netglance-recorder
+REL_UNIT     := netglance-recorder.service
+REL_UNIT_FILE   := $(USERUNITDIR)/$(REL_UNIT)
+REL_BUS_SERVICE := $(DATADIR)/dbus-1/services/$(RELEASE_ID).Recorder.service
+REL_SCHEMA_DIR  := $(DATADIR)/glib-2.0/schemas
+REL_SCHEMA      := $(REL_SCHEMA_DIR)/$(RELEASE_ID).gschema.xml
+REL_EXT         := $(DATADIR)/gnome-shell/extensions/$(RELEASE_UUID)
+REL_EXT_BUILD   := $(ROOT)/target/extension/$(RELEASE_UUID)
+
+FILL_RELEASE = sed -e 's|@APP_ID@|$(RELEASE_ID)|g' -e 's|@NAME@|Netglance|g' \
+	-e 's|@BINARY@|$(BINDIR)/netglance|g' -e 's|@RECORDER@|$(REL_RECORDER)|g' \
+	-e 's|@BUS_NAME@|$(RELEASE_ID).Recorder|g' -e 's|@UNIT@|$(REL_UNIT)|g' \
+	-e 's|@SCHEMA_PATH@|$(RELEASE_PATH)|g' -e 's|@UUID@|$(RELEASE_UUID)|g' \
+	-e 's|@VERSION@|$(VERSION)|g'
+
+# Installs the daily build under PREFIX and enables and (re)starts its
+# recorder, so a new build takes over at once. GNOME Shell picks up a new or
+# changed extension only after the next log out and in.
+install:
+	cd "$(ROOT)" && NETGLANCE_PROFILE=release cargo build --release -p netglance-recorder
+	$(MAKE) -C "$(ROOT)" install-data
+	glib-compile-schemas --strict "$(REL_SCHEMA_DIR)"
+	systemd-analyze --user verify "$(REL_UNIT_FILE)"
+	@$(RELOAD_SYSTEMD)
+	@$(RELOAD_BUS)
+	systemctl --user enable "$(REL_UNIT)"
+	systemctl --user restart "$(REL_UNIT)"
+	@echo "Installed. A new or changed extension shows after the next log out and in;"
+	@echo "then: gnome-extensions enable $(RELEASE_UUID)"
+
+# Copies an already built release recorder and its data files into
+# $(DESTDIR)$(PREFIX) and checks them: no build and no session steps, so
+# packages use it too.
+install-data: extension-release
+	install -Dm755 "$(ROOT)/target/release/netglance-recorder" "$(D)$(REL_RECORDER)"
+	install -d "$(dir $(D)$(REL_UNIT_FILE))" "$(dir $(D)$(REL_BUS_SERVICE))" "$(D)$(REL_SCHEMA_DIR)"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance-recorder.service.in" > "$(D)$(REL_UNIT_FILE)"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance-recorder.dbus-service.in" > "$(D)$(REL_BUS_SERVICE)"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance.gschema.xml.in" > "$(D)$(REL_SCHEMA)"
+	rm -rf "$(D)$(REL_EXT)" && install -d "$(D)$(REL_EXT)"
+	install -m 644 "$(REL_EXT_BUILD)"/* "$(D)$(REL_EXT)/"
+	glib-compile-schemas --strict --dry-run "$(D)$(REL_SCHEMA_DIR)"
+
+# Removes everything install created. The history in ~/.local/share/netglance/
+# is kept.
+uninstall:
+	-systemctl --user disable --now "$(REL_UNIT)" 2>/dev/null
+	rm -f "$(REL_RECORDER)" "$(REL_UNIT_FILE)" "$(REL_BUS_SERVICE)" "$(REL_SCHEMA)"
+	rm -rf "$(REL_EXT)"
+	@if [ -d "$(REL_SCHEMA_DIR)" ]; then \
+	  if ls "$(REL_SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \
+	    glib-compile-schemas "$(REL_SCHEMA_DIR)"; \
+	  else \
+	    rm -f "$(REL_SCHEMA_DIR)/gschemas.compiled"; \
+	  fi; \
+	fi
 	@$(RELOAD_SYSTEMD)
 	@$(RELOAD_BUS)
