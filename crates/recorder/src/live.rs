@@ -221,6 +221,16 @@ impl Live {
         &self.pending
     }
 
+    /// Forgets the bytes held, once they are written.
+    pub fn clear_pending(&mut self) {
+        self.pending.clear();
+    }
+
+    /// The counters to save, so the next start continues from them.
+    pub fn snapshot(&self) -> Vec<netglance_core::engine::Saved> {
+        self.engine.snapshot()
+    }
+
     /// The interfaces "All" covers now.
     pub fn all(&self) -> &BTreeSet<String> {
         &self.all

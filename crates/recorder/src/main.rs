@@ -18,9 +18,13 @@ use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
 use netglance_core::json::{number, optional, quote};
 use netglance_core::scope::Membership;
+use netglance_core::store::Store;
 
 use netglance_recorder::live::{Live, Outcome};
-use netglance_recorder::sources::{self, Known, Source};
+use netglance_recorder::log;
+use netglance_recorder::saving::{self, Lock, LockError};
+use netglance_recorder::service::Service;
+use netglance_recorder::sources::{self, Known};
 
 /// Linux signal numbers.
 const SIGINT: i32 = 2;
@@ -182,49 +186,52 @@ fn sample(n: u32) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The sampling side of the running recorder.
-struct Recorder {
-    source: Box<dyn Source>,
-    live: Live,
-    /// The last read failed: say so once, and once more when it works again.
-    failing: bool,
-}
-
-impl Recorder {
-    /// One wake-up: one sample, whatever time has passed since the last.
-    fn wake(&mut self) {
-        match self.source.sample() {
-            Ok(sample) => {
-                if self.failing {
-                    eprintln!("netglance-recorder: reading the network counters works again");
-                    self.failing = false;
-                }
-                let known = self.source.known();
-                self.live.step(&sample, &known);
-            }
-            Err(e) if !self.failing => {
-                eprintln!("netglance-recorder: cannot read the network counters: {e}");
-                self.failing = true;
-            }
-            Err(_) => {}
-        }
-    }
-}
-
-/// The recorder proper: samples on a timer until SIGTERM or SIGINT. The
-/// history and the bus are added by the tasks that follow (2.3, 2.4).
+/// The recorder proper: takes the lock, opens the history, then samples on
+/// a timer and commits every interval until SIGTERM or SIGINT, when it
+/// commits once more. The bus is added by task 2.4.
 fn run() -> ExitCode {
+    let Some(data) = saving::data_dir() else {
+        return fail(
+            "cannot find the data folder",
+            &"neither HOME nor XDG_DATA_HOME is set",
+        );
+    };
+    let _lock = match Lock::take(&saving::lock_path(&data)) {
+        Ok(lock) => lock,
+        Err(e @ LockError::Held(_)) => {
+            log::warning(&format!("{e}; this copy exits"));
+            return ExitCode::from(saving::ALREADY_RUNNING);
+        }
+        Err(LockError::Io(e)) => return fail("cannot take the lock", &e),
+    };
+    if let Err(e) = saving::make_private_dir(&data) {
+        return fail(&format!("cannot create {}", data.display()), &e);
+    }
+    let path = data.join(saving::HISTORY_FILE);
+    let store = match Store::open(&path) {
+        Ok(store) => store,
+        Err(e) => return fail(&format!("cannot open {}", path.display()), &e),
+    };
     let source = match sources::open() {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
-    let engine = Engine::new(source.boot_id(), Vec::new(), true);
-    let recorder = Rc::new(RefCell::new(Recorder {
-        source,
-        live: Live::new(engine, TimeZone::system()),
-        failing: false,
-    }));
-    recorder.borrow_mut().wake();
+    let service = match Service::start(source, store, TimeZone::system()) {
+        Ok(service) => service,
+        Err(e) => return fail(&format!("cannot read {}", path.display()), &e),
+    };
+    let recorded = service
+        .source()
+        .known()
+        .iter()
+        .filter(|k| k.iface.role() != Role::Ignored)
+        .count();
+    log::info(&format!(
+        "started {}: {recorded} interfaces recorded, history in {}",
+        netglance_core::VERSION,
+        path.display()
+    ));
+    let service = Rc::new(RefCell::new(service));
 
     let main_loop = glib::MainLoop::new(None, false);
     // GLib sets each next wake-up from the moment the last one ran, so a
@@ -232,9 +239,9 @@ fn run() -> ExitCode {
     // the engine measures the time that really passed.
     let interval = Duration::from_millis(1000);
     let _timer = glib::timeout_add_local(interval, {
-        let recorder = recorder.clone();
+        let service = service.clone();
         move || {
-            recorder.borrow_mut().wake();
+            service.borrow_mut().wake();
             glib::ControlFlow::Continue
         }
     });
@@ -246,5 +253,14 @@ fn run() -> ExitCode {
         });
     }
     main_loop.run();
+
+    // A last sample, so the bytes since the last tick are saved too.
+    service.borrow_mut().wake();
+    let saved = service.borrow_mut().commit();
+    log::info(if saved {
+        "stopped; everything counted is saved"
+    } else {
+        "stopped; the last bytes could not be saved"
+    });
     ExitCode::SUCCESS
 }
