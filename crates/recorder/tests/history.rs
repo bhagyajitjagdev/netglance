@@ -42,14 +42,19 @@ fn history_answers_every_question_and_clears() {
     let bus = PrivateBus::start(&s);
     let running = start(command(&s, Some(&bus)));
 
-    // Traffic, then questions straight away: nothing has been written yet.
-    c.rx += 5_000_000;
-    c.tx += 500_000;
-    s.counters(c);
-    std::thread::sleep(Duration::from_millis(1500));
     let today_start = now() - now().rem_euclid(DAY); // TZ is UTC
     glib::MainContext::new().block_on(async {
         let conn = connect(&bus).await;
+        // Attached, as the app is while its window shows live figures.
+        call::<()>(&conn, PANEL, "Attach", &())
+            .await
+            .expect("Attach");
+
+        // Traffic, then questions straight away: nothing has been written yet.
+        c.rx += 5_000_000;
+        c.tx += 500_000;
+        s.counters(c);
+        glib::timeout_future(Duration::from_millis(1500)).await;
 
         // The served interfaces are the contract's, member by member.
         let xml: String = call(

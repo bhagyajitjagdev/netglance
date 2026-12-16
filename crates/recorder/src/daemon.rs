@@ -5,6 +5,11 @@
 //! tick is followed by a full interval, never by a burst to catch up; the
 //! engine measures the time that really passed. A new interval replaces the
 //! timer.
+//!
+//! While no top bar is attached, the timer runs every 5 seconds (or at the
+//! set interval when that is slower): nobody is looking at the speed, and
+//! the totals do not depend on the rate, since each sample counts every
+//! byte since the last.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -35,10 +40,50 @@ pub struct App {
 
 pub type AppRef = Rc<RefCell<App>>;
 
+/// The interval while nothing is attached.
+pub const UNWATCHED: Duration = Duration::from_secs(5);
+
 impl App {
     fn wanted_interval(&self) -> Duration {
-        self.values.interval
+        let attached = !bus::lock(&self.shared).attached.is_empty();
+        if attached {
+            self.values.interval
+        } else {
+            self.values.interval.max(UNWATCHED)
+        }
     }
+}
+
+thread_local! {
+    /// The running app, on the main thread only.
+    static APP: RefCell<Weak<RefCell<App>>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Something attached or detached: the main loop sets the rate at once,
+/// rather than at the next (slow) tick. Callable from any thread.
+pub fn attachments_changed() {
+    glib::MainContext::default().invoke(|| {
+        let Some(app) = APP.with(|a| a.borrow().upgrade()) else {
+            return;
+        };
+        let (want, now) = {
+            let a = app.borrow();
+            (a.wanted_interval(), a.interval)
+        };
+        if want != now {
+            reschedule(&app);
+            // Sample now: a bar that just attached should not wait.
+            if want < now {
+                tick_now(&app);
+            }
+        }
+    });
+}
+
+/// One wake-up outside the timer, keeping the timer as it is.
+fn tick_now(app: &AppRef) {
+    let (bar, changes) = wake(app);
+    send(app, bar, changes);
 }
 
 /// Applies the settings and starts the timer. `conn` is `None` when there
@@ -86,6 +131,7 @@ pub fn start(
         state.service.set_commit_every(v.commit_every);
         state.service.set_retention(v.retention_days);
     }
+    APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
     schedule(&app);
     app
 }
@@ -111,31 +157,34 @@ fn reschedule(app: &AppRef) {
     schedule(app);
 }
 
-fn tick(app: &AppRef) -> glib::ControlFlow {
-    let (bar, mut changes) = {
-        let mut a = app.borrow_mut();
-        let (bar, refreshed, day, health) = {
-            let mut state = bus::lock(&a.shared);
-            let outcome = state.service.wake();
-            let refreshed = outcome.as_ref().is_some_and(|o| o.refreshed);
-            (
-                outcome.and_then(|o| o.bar),
-                refreshed,
-                state.service.take_changed_day(),
-                state.service.health(),
-            )
-        };
-        let health_changed = std::mem::replace(&mut a.health, health) != health;
+/// One sample: the bar's update and what changed.
+fn wake(app: &AppRef) -> (Option<crate::live::Bar>, Changes) {
+    let mut a = app.borrow_mut();
+    let (bar, refreshed, day, health) = {
+        let mut state = bus::lock(&a.shared);
+        let outcome = state.service.wake();
+        let refreshed = outcome.as_ref().is_some_and(|o| o.refreshed);
         (
-            bar,
-            Changes {
-                day,
-                health: health_changed,
-                interfaces: refreshed,
-                ..Changes::default()
-            },
+            outcome.and_then(|o| o.bar),
+            refreshed,
+            state.service.take_changed_day(),
+            state.service.health(),
         )
     };
+    let health_changed = std::mem::replace(&mut a.health, health) != health;
+    (
+        bar,
+        Changes {
+            day,
+            health: health_changed,
+            interfaces: refreshed,
+            ..Changes::default()
+        },
+    )
+}
+
+/// Sends the Tick and the change signals.
+fn send(app: &AppRef, bar: Option<crate::live::Bar>, changes: Changes) {
     if let (Some(bar), Some(emitter)) = (bar, app.borrow().emitter.clone()) {
         glib::spawn_future_local(async move {
             let sent = Panel::tick(
@@ -153,7 +202,12 @@ fn tick(app: &AppRef) -> glib::ControlFlow {
             }
         });
     }
-    announce(app, std::mem::take(&mut changes));
+    announce(app, changes);
+}
+
+fn tick(app: &AppRef) -> glib::ControlFlow {
+    let (bar, changes) = wake(app);
+    send(app, bar, changes);
     let (want, now) = {
         let a = app.borrow();
         (a.wanted_interval(), a.interval)

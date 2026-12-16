@@ -101,6 +101,8 @@ fn panel_ticks_switches_and_answers_the_week() {
         let mut ticks = MessageStream::for_match_rule(rule, &conn, None)
             .await
             .expect("subscribe");
+        // As the top bar does: full rate only while something is attached.
+        panel::<()>(&conn, "Attach", &()).await.expect("Attach");
 
         // A Tick each interval, with Wi-Fi's speed and its text.
         let (a, at) = (next_tick(&mut ticks).await, Instant::now());

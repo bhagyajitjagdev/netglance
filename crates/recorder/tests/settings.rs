@@ -61,6 +61,9 @@ fn settings_change_the_bar_while_it_runs() {
     glib::MainContext::new().block_on(async {
         let conn = connect(&bus).await;
         let mut ticks = signals(&conn, PANEL, "Tick").await;
+        call::<()>(&conn, PANEL, "Attach", &())
+            .await
+            .expect("Attach");
         let (t, _) = next(&mut ticks).await;
         assert_eq!(
             (t.2.as_str(), t.3.as_str(), t.4.as_str(), t.5.as_str()),

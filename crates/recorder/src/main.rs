@@ -228,7 +228,7 @@ fn run() -> ExitCode {
     // The bus name is requested without queueing: if another recorder has
     // it, this copy is the second one.
     let conn = context.block_on(async {
-        zbus::connection::Builder::session()?
+        bus::session()?
             .name(contract::BUS_NAME)?
             .serve_at(
                 contract::object_path(),

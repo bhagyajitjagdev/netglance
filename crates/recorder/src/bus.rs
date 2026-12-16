@@ -39,6 +39,41 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A builder for the session bus, connected here when the bus is a Unix
+/// socket. zbus would connect it on the `blocking` crate's thread pool,
+/// whose idle thread then wakes twice a second for the rest of the run
+/// (blocking 1.7): more than the recorder itself does while unwatched.
+pub fn session() -> zbus::Result<zbus::connection::Builder<'static>> {
+    use std::os::unix::net::UnixStream;
+    use zbus::address::transport::{Transport, UnixSocket};
+
+    let address = zbus::Address::session()?;
+    let stream = match address.transport() {
+        Transport::Unix(unix) => match unix.path() {
+            UnixSocket::File(path) => Some(UnixStream::connect(path)),
+            UnixSocket::Abstract(name) => {
+                use std::os::linux::net::SocketAddrExt;
+                Some(
+                    std::os::unix::net::SocketAddr::from_abstract_name(name.as_encoded_bytes())
+                        .and_then(|addr| UnixStream::connect_addr(&addr)),
+                )
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    match stream {
+        Some(stream) => {
+            let stream = stream.map_err(|e| zbus::Error::InputOutput(Arc::new(e)))?;
+            stream
+                .set_nonblocking(true)
+                .map_err(|e| zbus::Error::InputOutput(Arc::new(e)))?;
+            Ok(zbus::connection::Builder::async_io_unix_stream(stream))
+        }
+        None => zbus::connection::Builder::session(),
+    }
+}
+
 /// The picker's label for "All", as the card's menu writes it.
 pub const ALL_LABEL: &str = "All Networks";
 
@@ -169,12 +204,14 @@ impl Panel {
     fn attach(&self, #[zbus(header)] header: Header<'_>) {
         if let Some(sender) = header.sender() {
             lock(&self.shared).attached.insert(sender.to_string());
+            crate::daemon::attachments_changed();
         }
     }
 
     fn detach(&self, #[zbus(header)] header: Header<'_>) {
         if let Some(sender) = header.sender() {
             lock(&self.shared).attached.remove(sender.as_str());
+            crate::daemon::attachments_changed();
         }
     }
 
@@ -225,8 +262,8 @@ pub async fn forget_vanished(conn: zbus::Connection, shared: Shared) {
     };
     while let Some(change) = changes.next().await {
         let Ok(args) = change.args() else { continue };
-        if args.new_owner().is_none() {
-            lock(&shared).attached.remove(args.name().as_str());
+        if args.new_owner().is_none() && lock(&shared).attached.remove(args.name().as_str()) {
+            crate::daemon::attachments_changed();
         }
     }
 }
