@@ -2,6 +2,7 @@
 //! from one distribution. Counter parsing, speeds, units, time buckets and the
 //! history store arrive in Phase 1 of the build plan.
 
+pub mod contract;
 pub mod counters;
 pub mod days;
 pub mod engine;

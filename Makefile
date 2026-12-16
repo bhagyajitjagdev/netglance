@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate schema ui-dump ext-check dev-install dev-uninstall
+.PHONY: build gate schema dbus ui-dump ext-check dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -47,6 +47,11 @@ gate:
 # crates/core/src/settings.rs. The gate fails while the two differ.
 schema:
 	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_schema > data/netglance.gschema.xml.in
+
+# Regenerates the D-Bus introspection files in data/dbus/ from the contract
+# in crates/core/src/contract.rs. The gate fails while they differ.
+dbus:
+	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_dbus -- data/dbus
 
 # Renders every surface with fixture data into target/ui-dump/, inside a
 # private headless compositor (nothing appears on the desktop).
