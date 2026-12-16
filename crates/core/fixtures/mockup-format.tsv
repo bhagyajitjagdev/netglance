@@ -1,0 +1,269 @@
+auto	si	trace	0	38000	12000	38.0	kB/s	12.0	kB/s
+auto	si	trace	1	52000	9000	52.0	kB/s	9.00	kB/s
+auto	si	trace	2	41000	15000	41.0	kB/s	15.0	kB/s
+auto	si	trace	3	310000	22000	310	kB/s	22.0	kB/s
+auto	si	trace	4	1240000	48000	1.24	MB/s	48.0	kB/s
+auto	si	trace	5	6800000	112000	6.80	MB/s	112	kB/s
+auto	si	trace	6	12300000	456000	12.3	MB/s	456	kB/s
+auto	si	trace	7	14100000	470000	14.1	MB/s	470	kB/s
+auto	si	trace	8	13600000	440000	13.6	MB/s	440	kB/s
+auto	si	trace	9	12900000	452000	12.9	MB/s	452	kB/s
+auto	si	trace	10	11700000	431000	11.7	MB/s	431	kB/s
+auto	si	trace	11	9400000	388000	9.40	MB/s	388	kB/s
+auto	si	trace	12	3100000	140000	3.10	MB/s	140	kB/s
+auto	si	trace	13	640000	60000	0.64	MB/s	60.0	kB/s
+auto	si	trace	14	300000	31000	0.30	MB/s	31.0	kB/s
+auto	si	trace	15	280000	28000	0.28	MB/s	28.0	kB/s
+auto	si	trace	16	120000	22000	0.12	MB/s	22.0	kB/s
+auto	si	trace	17	64000	18000	64.0	kB/s	18.0	kB/s
+auto	si	trace	18	45000	14000	45.0	kB/s	14.0	kB/s
+auto	si	trace	19	0	0	0.00	kB/s	0.00	kB/s
+auto	si	trace	20	512	300	0.51	kB/s	0.30	kB/s
+auto	si	trace	21	2100	1400	2.10	kB/s	1.40	kB/s
+auto	si	trace	22	36000	11000	36.0	kB/s	11.0	kB/s
+auto	si	trace	23	88000	640000	88.0	kB/s	640	kB/s
+auto	si	trace	24	110000	1420000	110	kB/s	1.42	MB/s
+auto	si	trace	25	96000	1380000	96.0	kB/s	1.38	MB/s
+auto	si	trace	26	104000	1510000	104	kB/s	1.51	MB/s
+auto	si	trace	27	1900000	1470000	1.90	MB/s	1.47	MB/s
+auto	si	trace	28	2300000	1400000	2.30	MB/s	1.40	MB/s
+auto	si	trace	29	2200000	1360000	2.20	MB/s	1.36	MB/s
+auto	si	trace	30	2400000	1440000	2.40	MB/s	1.44	MB/s
+auto	si	trace	31	2000000	220000	2.00	MB/s	0.22	MB/s
+auto	si	trace	32	410000	64000	0.41	MB/s	64.0	kB/s
+auto	si	trace	33	72000	19000	72.0	kB/s	19.0	kB/s
+auto	si	trace	34	44000	12000	44.0	kB/s	12.0	kB/s
+auto	si	trace	35	39000	10000	39.0	kB/s	10.0	kB/s
+auto	si	wtest	0	0	0	0.00	kB/s	0.00	kB/s
+auto	si	wtest	1	9990	9990	9.99	kB/s	9.99	kB/s
+auto	si	wtest	2	10000	10000	10.0	kB/s	10.0	kB/s
+auto	si	wtest	3	99900	99900	99.9	kB/s	99.9	kB/s
+auto	si	wtest	4	100000	100000	100	kB/s	100	kB/s
+auto	si	wtest	5	999000	999000	999	kB/s	999	kB/s
+auto	si	wtest	6	1000000	1000000	1.00	MB/s	1.00	MB/s
+auto	si	wtest	7	9990000	12300000	9.99	MB/s	12.3	MB/s
+auto	si	wtest	8	99900000	123000000	99.9	MB/s	123	MB/s
+auto	si	wtest	9	999000000	999000000	999	MB/s	999	MB/s
+auto	si	wtest	10	1000000000	1000000000	1.00	GB/s	1.00	GB/s
+fixed	si	0	0	0.00	kB/s
+fixed	si	0	512	0.51	kB/s
+fixed	si	0	9994	9.99	kB/s
+fixed	si	0	9995	10.0	kB/s
+fixed	si	0	99940	99.9	kB/s
+fixed	si	0	99950	100	kB/s
+fixed	si	0	999400	999	kB/s
+fixed	si	0	999500	1000	kB/s
+fixed	si	0	1234567	1235	kB/s
+fixed	si	0	1048576	1049	kB/s
+fixed	si	0	123456789	123457	kB/s
+fixed	si	1	0	0.00	MB/s
+fixed	si	1	512	0.00	MB/s
+fixed	si	1	9994	0.01	MB/s
+fixed	si	1	9995	0.01	MB/s
+fixed	si	1	99940	0.10	MB/s
+fixed	si	1	99950	0.10	MB/s
+fixed	si	1	999400	1.00	MB/s
+fixed	si	1	999500	1.00	MB/s
+fixed	si	1	1234567	1.23	MB/s
+fixed	si	1	1048576	1.05	MB/s
+fixed	si	1	123456789	123	MB/s
+fixed	si	2	0	0.00	GB/s
+fixed	si	2	512	0.00	GB/s
+fixed	si	2	9994	0.00	GB/s
+fixed	si	2	9995	0.00	GB/s
+fixed	si	2	99940	0.00	GB/s
+fixed	si	2	99950	0.00	GB/s
+fixed	si	2	999400	0.00	GB/s
+fixed	si	2	999500	0.00	GB/s
+fixed	si	2	1234567	0.00	GB/s
+fixed	si	2	1048576	0.00	GB/s
+fixed	si	2	123456789	0.12	GB/s
+auto	iec	trace	0	38000	12000	37.1	KiB/s	11.7	KiB/s
+auto	iec	trace	1	52000	9000	50.8	KiB/s	8.79	KiB/s
+auto	iec	trace	2	41000	15000	40.0	KiB/s	14.6	KiB/s
+auto	iec	trace	3	310000	22000	303	KiB/s	21.5	KiB/s
+auto	iec	trace	4	1240000	48000	1.18	MiB/s	46.9	KiB/s
+auto	iec	trace	5	6800000	112000	6.48	MiB/s	109	KiB/s
+auto	iec	trace	6	12300000	456000	11.7	MiB/s	445	KiB/s
+auto	iec	trace	7	14100000	470000	13.4	MiB/s	459	KiB/s
+auto	iec	trace	8	13600000	440000	13.0	MiB/s	430	KiB/s
+auto	iec	trace	9	12900000	452000	12.3	MiB/s	441	KiB/s
+auto	iec	trace	10	11700000	431000	11.2	MiB/s	421	KiB/s
+auto	iec	trace	11	9400000	388000	8.96	MiB/s	379	KiB/s
+auto	iec	trace	12	3100000	140000	2.96	MiB/s	137	KiB/s
+auto	iec	trace	13	640000	60000	0.61	MiB/s	58.6	KiB/s
+auto	iec	trace	14	300000	31000	0.29	MiB/s	30.3	KiB/s
+auto	iec	trace	15	280000	28000	0.27	MiB/s	27.3	KiB/s
+auto	iec	trace	16	120000	22000	0.11	MiB/s	21.5	KiB/s
+auto	iec	trace	17	64000	18000	62.5	KiB/s	17.6	KiB/s
+auto	iec	trace	18	45000	14000	43.9	KiB/s	13.7	KiB/s
+auto	iec	trace	19	0	0	0.00	KiB/s	0.00	KiB/s
+auto	iec	trace	20	512	300	0.50	KiB/s	0.29	KiB/s
+auto	iec	trace	21	2100	1400	2.05	KiB/s	1.37	KiB/s
+auto	iec	trace	22	36000	11000	35.2	KiB/s	10.7	KiB/s
+auto	iec	trace	23	88000	640000	85.9	KiB/s	625	KiB/s
+auto	iec	trace	24	110000	1420000	107	KiB/s	1.35	MiB/s
+auto	iec	trace	25	96000	1380000	93.8	KiB/s	1.32	MiB/s
+auto	iec	trace	26	104000	1510000	102	KiB/s	1.44	MiB/s
+auto	iec	trace	27	1900000	1470000	1.81	MiB/s	1.40	MiB/s
+auto	iec	trace	28	2300000	1400000	2.19	MiB/s	1.34	MiB/s
+auto	iec	trace	29	2200000	1360000	2.10	MiB/s	1.30	MiB/s
+auto	iec	trace	30	2400000	1440000	2.29	MiB/s	1.37	MiB/s
+auto	iec	trace	31	2000000	220000	1.91	MiB/s	0.21	MiB/s
+auto	iec	trace	32	410000	64000	0.39	MiB/s	62.5	KiB/s
+auto	iec	trace	33	72000	19000	70.3	KiB/s	18.6	KiB/s
+auto	iec	trace	34	44000	12000	43.0	KiB/s	11.7	KiB/s
+auto	iec	trace	35	39000	10000	38.1	KiB/s	9.77	KiB/s
+auto	iec	wtest	0	0	0	0.00	KiB/s	0.00	KiB/s
+auto	iec	wtest	1	9990	9990	9.76	KiB/s	9.76	KiB/s
+auto	iec	wtest	2	10000	10000	9.77	KiB/s	9.77	KiB/s
+auto	iec	wtest	3	99900	99900	97.6	KiB/s	97.6	KiB/s
+auto	iec	wtest	4	100000	100000	97.7	KiB/s	97.7	KiB/s
+auto	iec	wtest	5	999000	999000	976	KiB/s	976	KiB/s
+auto	iec	wtest	6	1000000	1000000	977	KiB/s	977	KiB/s
+auto	iec	wtest	7	9990000	12300000	9.53	MiB/s	11.7	MiB/s
+auto	iec	wtest	8	99900000	123000000	95.3	MiB/s	117	MiB/s
+auto	iec	wtest	9	999000000	999000000	953	MiB/s	953	MiB/s
+auto	iec	wtest	10	1000000000	1000000000	954	MiB/s	954	MiB/s
+fixed	iec	0	0	0.00	KiB/s
+fixed	iec	0	512	0.50	KiB/s
+fixed	iec	0	9994	9.76	KiB/s
+fixed	iec	0	9995	9.76	KiB/s
+fixed	iec	0	99940	97.6	KiB/s
+fixed	iec	0	99950	97.6	KiB/s
+fixed	iec	0	999400	976	KiB/s
+fixed	iec	0	999500	976	KiB/s
+fixed	iec	0	1234567	1206	KiB/s
+fixed	iec	0	1048576	1024	KiB/s
+fixed	iec	0	123456789	120563	KiB/s
+fixed	iec	1	0	0.00	MiB/s
+fixed	iec	1	512	0.00	MiB/s
+fixed	iec	1	9994	0.01	MiB/s
+fixed	iec	1	9995	0.01	MiB/s
+fixed	iec	1	99940	0.10	MiB/s
+fixed	iec	1	99950	0.10	MiB/s
+fixed	iec	1	999400	0.95	MiB/s
+fixed	iec	1	999500	0.95	MiB/s
+fixed	iec	1	1234567	1.18	MiB/s
+fixed	iec	1	1048576	1.00	MiB/s
+fixed	iec	1	123456789	118	MiB/s
+fixed	iec	2	0	0.00	GiB/s
+fixed	iec	2	512	0.00	GiB/s
+fixed	iec	2	9994	0.00	GiB/s
+fixed	iec	2	9995	0.00	GiB/s
+fixed	iec	2	99940	0.00	GiB/s
+fixed	iec	2	99950	0.00	GiB/s
+fixed	iec	2	999400	0.00	GiB/s
+fixed	iec	2	999500	0.00	GiB/s
+fixed	iec	2	1234567	0.00	GiB/s
+fixed	iec	2	1048576	0.00	GiB/s
+fixed	iec	2	123456789	0.11	GiB/s
+auto	bit	trace	0	38000	12000	304	kbit/s	96.0	kbit/s
+auto	bit	trace	1	52000	9000	416	kbit/s	72.0	kbit/s
+auto	bit	trace	2	41000	15000	328	kbit/s	120	kbit/s
+auto	bit	trace	3	310000	22000	2.48	Mbit/s	176	kbit/s
+auto	bit	trace	4	1240000	48000	9.92	Mbit/s	384	kbit/s
+auto	bit	trace	5	6800000	112000	54.4	Mbit/s	896	kbit/s
+auto	bit	trace	6	12300000	456000	98.4	Mbit/s	3.65	Mbit/s
+auto	bit	trace	7	14100000	470000	113	Mbit/s	3.76	Mbit/s
+auto	bit	trace	8	13600000	440000	109	Mbit/s	3.52	Mbit/s
+auto	bit	trace	9	12900000	452000	103	Mbit/s	3.62	Mbit/s
+auto	bit	trace	10	11700000	431000	93.6	Mbit/s	3.45	Mbit/s
+auto	bit	trace	11	9400000	388000	75.2	Mbit/s	3.10	Mbit/s
+auto	bit	trace	12	3100000	140000	24.8	Mbit/s	1.12	Mbit/s
+auto	bit	trace	13	640000	60000	5.12	Mbit/s	0.48	Mbit/s
+auto	bit	trace	14	300000	31000	2.40	Mbit/s	0.25	Mbit/s
+auto	bit	trace	15	280000	28000	2.24	Mbit/s	0.22	Mbit/s
+auto	bit	trace	16	120000	22000	0.96	Mbit/s	0.18	Mbit/s
+auto	bit	trace	17	64000	18000	0.51	Mbit/s	144	kbit/s
+auto	bit	trace	18	45000	14000	0.36	Mbit/s	112	kbit/s
+auto	bit	trace	19	0	0	0.00	kbit/s	0.00	kbit/s
+auto	bit	trace	20	512	300	4.10	kbit/s	2.40	kbit/s
+auto	bit	trace	21	2100	1400	16.8	kbit/s	11.2	kbit/s
+auto	bit	trace	22	36000	11000	288	kbit/s	88.0	kbit/s
+auto	bit	trace	23	88000	640000	704	kbit/s	5.12	Mbit/s
+auto	bit	trace	24	110000	1420000	880	kbit/s	11.4	Mbit/s
+auto	bit	trace	25	96000	1380000	768	kbit/s	11.0	Mbit/s
+auto	bit	trace	26	104000	1510000	832	kbit/s	12.1	Mbit/s
+auto	bit	trace	27	1900000	1470000	15.2	Mbit/s	11.8	Mbit/s
+auto	bit	trace	28	2300000	1400000	18.4	Mbit/s	11.2	Mbit/s
+auto	bit	trace	29	2200000	1360000	17.6	Mbit/s	10.9	Mbit/s
+auto	bit	trace	30	2400000	1440000	19.2	Mbit/s	11.5	Mbit/s
+auto	bit	trace	31	2000000	220000	16.0	Mbit/s	1.76	Mbit/s
+auto	bit	trace	32	410000	64000	3.28	Mbit/s	0.51	Mbit/s
+auto	bit	trace	33	72000	19000	0.58	Mbit/s	0.15	Mbit/s
+auto	bit	trace	34	44000	12000	0.35	Mbit/s	96.0	kbit/s
+auto	bit	trace	35	39000	10000	0.31	Mbit/s	80.0	kbit/s
+auto	bit	wtest	0	0	0	0.00	kbit/s	0.00	kbit/s
+auto	bit	wtest	1	9990	9990	79.9	kbit/s	79.9	kbit/s
+auto	bit	wtest	2	10000	10000	80.0	kbit/s	80.0	kbit/s
+auto	bit	wtest	3	99900	99900	799	kbit/s	799	kbit/s
+auto	bit	wtest	4	100000	100000	800	kbit/s	800	kbit/s
+auto	bit	wtest	5	999000	999000	7.99	Mbit/s	7.99	Mbit/s
+auto	bit	wtest	6	1000000	1000000	8.00	Mbit/s	8.00	Mbit/s
+auto	bit	wtest	7	9990000	12300000	79.9	Mbit/s	98.4	Mbit/s
+auto	bit	wtest	8	99900000	123000000	799	Mbit/s	984	Mbit/s
+auto	bit	wtest	9	999000000	999000000	7.99	Gbit/s	7.99	Gbit/s
+auto	bit	wtest	10	1000000000	1000000000	8.00	Gbit/s	8.00	Gbit/s
+fixed	bit	0	0	0.00	kbit/s
+fixed	bit	0	512	4.10	kbit/s
+fixed	bit	0	9994	80.0	kbit/s
+fixed	bit	0	9995	80.0	kbit/s
+fixed	bit	0	99940	800	kbit/s
+fixed	bit	0	99950	800	kbit/s
+fixed	bit	0	999400	7995	kbit/s
+fixed	bit	0	999500	7996	kbit/s
+fixed	bit	0	1234567	9877	kbit/s
+fixed	bit	0	1048576	8389	kbit/s
+fixed	bit	0	123456789	987654	kbit/s
+fixed	bit	1	0	0.00	Mbit/s
+fixed	bit	1	512	0.00	Mbit/s
+fixed	bit	1	9994	0.08	Mbit/s
+fixed	bit	1	9995	0.08	Mbit/s
+fixed	bit	1	99940	0.80	Mbit/s
+fixed	bit	1	99950	0.80	Mbit/s
+fixed	bit	1	999400	8.00	Mbit/s
+fixed	bit	1	999500	8.00	Mbit/s
+fixed	bit	1	1234567	9.88	Mbit/s
+fixed	bit	1	1048576	8.39	Mbit/s
+fixed	bit	1	123456789	988	Mbit/s
+fixed	bit	2	0	0.00	Gbit/s
+fixed	bit	2	512	0.00	Gbit/s
+fixed	bit	2	9994	0.00	Gbit/s
+fixed	bit	2	9995	0.00	Gbit/s
+fixed	bit	2	99940	0.00	Gbit/s
+fixed	bit	2	99950	0.00	Gbit/s
+fixed	bit	2	999400	0.01	Gbit/s
+fixed	bit	2	999500	0.01	Gbit/s
+fixed	bit	2	1234567	0.01	Gbit/s
+fixed	bit	2	1048576	0.01	Gbit/s
+fixed	bit	2	123456789	0.99	Gbit/s
+total	0	0 B
+total	1	1 B
+total	999	999 B
+total	1000	1.00 kB
+total	1499	1.50 kB
+total	999400	999 kB
+total	999500	1.00 MB
+total	410000000	410 MB
+total	2260000000	2.26 GB
+total	28800000000	28.8 GB
+total	4760000000	4.76 GB
+total	1920000000	1.92 GB
+total	79900000000	79.9 GB
+total	1500000000000	1.50 TB
+total	9999000000000000	9999 TB
+number	0	0.00
+number	0.004	0.00
+number	0.005	0.01
+number	0.125	0.13
+number	1.005	1.00
+number	1.125	1.13
+number	9.994	9.99
+number	9.995	10.0
+number	10	10.0
+number	99.94	99.9
+number	99.95	100
+number	100.5	101
+number	999.4	999
+number	999.49	999
