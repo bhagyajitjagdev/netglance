@@ -1,0 +1,79 @@
+# Task 8.5: the gate, the validators, the RPM build, the extension pack and
+# cargo deny, in a Fedora 44 container.
+name: CI
+
+on:
+  push:
+    branches: [main, development]
+    tags: ['v*']
+  pull_request:
+
+# One run per branch: a newer push cancels the older run.
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  # The tests and the build need the same packages; mirrors time out now and
+  # then, so the install is tried three times.
+  FEDORA_DEPS: >-
+    git gcc make python3 rust cargo clippy rustfmt
+    gtk4-devel libadwaita-devel glib2-devel
+    dbus-broker systemd desktop-file-utils appstream
+    rpm-build systemd-rpm-macros gnome-shell xz
+
+jobs:
+  # The version agrees across its files; a pull request into main must carry
+  # a version that is not released yet (merging it releases it).
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: python3 tools/version.py check
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: python3 tools/version.py check --released
+
+  # make gate: format, clippy with warnings as errors, every test (the
+  # recorder's integration tests start their own private bus), the version.
+  gate:
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - run: for try in 1 2 3; do dnf -y install $FEDORA_DEPS && exit 0; sleep 30; done; exit 1
+        shell: sh
+      - uses: actions/checkout@v7
+      - run: make gate
+
+  # The package: sources, RPMs, what they hold, and the validators that run
+  # in its %check; then the extension's zip.
+  package:
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - run: for try in 1 2 3; do dnf -y install $FEDORA_DEPS && exit 0; sleep 30; done; exit 1
+        shell: sh
+      - uses: actions/checkout@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: make install-check
+      - run: make dist
+      - run: >-
+          rpmbuild -ba --define "_topdir $PWD/target/rpmbuild"
+          --define "_sourcedir $PWD/target/dist" packaging/netglance.spec
+      - run: rpm -qlp target/rpmbuild/RPMS/*/*.rpm
+      - run: make ext-zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages
+          path: |
+            target/rpmbuild/RPMS/*/*.rpm
+            target/rpmbuild/SRPMS/*.rpm
+            target/extension/netglance@bhagyajitjagdev.github.io.shell-extension.zip
+
+  # Licences of every crate, and the RustSec advisories (deny.toml).
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
