@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 
 use crate::counters::Counters;
 use crate::engine::Saved;
-use crate::interfaces::Kind;
+use crate::interfaces::{Interface, Kind};
 
 /// The schema this build writes: version 1, then each step of
 /// `MIGRATIONS`. A file with a higher number is refused.
@@ -641,6 +641,29 @@ impl Store {
             .ok_or_else(|| Error::BadPath(path.to_path_buf()))?;
         self.conn.execute("VACUUM INTO ?1", [target])?;
         Ok(())
+    }
+
+    /// Every interface the history has recorded, gone or present, by name.
+    /// A kind this build does not know is skipped.
+    pub fn recorded_interfaces(&self) -> Result<Vec<Interface>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, kind, usb FROM iface ORDER BY name")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (name, kind, usb) = row?;
+            if let Some(kind) = Kind::from_key(&kind) {
+                out.push(Interface::recorded(name, kind, usb != 0));
+            }
+        }
+        Ok(out)
     }
 
     /// Every daily row, oldest first.

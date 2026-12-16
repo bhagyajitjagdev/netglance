@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use netglance_core::contract::{self, Health};
 use netglance_core::days::{day_bounds, day_key, last_days, local_date};
 use netglance_core::engine::{Engine, Event};
-use netglance_core::interfaces::Role;
+use netglance_core::interfaces::{Interface, Role};
 use netglance_core::queries::{self, Cover};
 use netglance_core::scope::{Membership, Scope};
 use netglance_core::store::{self, Batch, EventRow, IfaceInfo, NetworkInfo, Store};
@@ -168,6 +168,10 @@ pub struct Service {
     live: Live,
     /// The history, or an in-memory stand-in while it cannot be used.
     store: Store,
+    /// The interfaces the history holds (see `reload_recorded`).
+    recorded: Vec<Interface>,
+    /// What "All" covers in history queries (see `refresh_history_all`).
+    history_all: std::collections::BTreeSet<String>,
     /// `store` is the real history.
     persistent: bool,
     /// Where the real history is, to try again while it cannot be used.
@@ -268,7 +272,10 @@ impl Service {
             seen: std::collections::BTreeMap::new(),
             record_names: true,
             zone_checked_at: None,
+            recorded: Vec::new(),
+            history_all: std::collections::BTreeSet::new(),
         };
+        service.reload_recorded();
         if let Some(newest) = newest {
             service.live.set_latest(newest);
         }
@@ -301,6 +308,27 @@ impl Service {
     pub fn set_membership(&mut self, membership: Membership) {
         let known = self.source.known();
         self.live.set_membership(membership, &known);
+        self.refresh_history_all();
+    }
+
+    /// The interfaces the history holds, read again after a write that may
+    /// have added one.
+    fn reload_recorded(&mut self) {
+        if self.persistent
+            && let Ok(recorded) = self.store.recorded_interfaces()
+        {
+            self.recorded = recorded;
+        }
+        self.refresh_history_all();
+    }
+
+    /// What "All" covers in the history: every recorded interface that
+    /// counts, present or gone (a phone unplugged keeps its bytes in All),
+    /// and those present now, whose newest bytes may not be written yet.
+    fn refresh_history_all(&mut self) {
+        let mut all = self.live.all().clone();
+        all.extend(self.live.membership().all_of(self.recorded.iter()));
+        self.history_all = all;
     }
 
     /// Days of 5-minute detail to keep (-1: for ever). Pruning runs at the
@@ -434,7 +462,7 @@ impl Service {
     fn cover<'a>(&'a self, scope: &'a Scope) -> Cover<'a> {
         Cover {
             scope,
-            all: self.live.all(),
+            all: &self.history_all,
             pending: Some(self.live.pending()),
         }
     }
@@ -607,7 +635,7 @@ impl Service {
         };
         let cover = Cover {
             scope: self.live.scope(),
-            all: self.live.all(),
+            all: &self.history_all,
             pending: Some(self.live.pending()),
         };
         Ok(self
@@ -632,7 +660,7 @@ impl Service {
         };
         let cover = Cover {
             scope: self.live.scope(),
-            all: self.live.all(),
+            all: &self.history_all,
             pending: Some(self.live.pending()),
         };
         let rows = self.store.daily(&last_days(today, 7), cover)?;
@@ -697,6 +725,9 @@ impl Service {
         }
         let known = self.source.known();
         let outcome = self.live.step(&sample, &known);
+        if sample.refreshed {
+            self.refresh_history_all();
+        }
         self.mono_ns = sample.clock.mono_ns;
         self.utc_s = sample.utc_ms.div_euclid(1000);
         for event in &outcome.step.events {
@@ -770,6 +801,7 @@ impl Service {
         match self.store.commit(&batch) {
             Ok(()) => {
                 self.live.clear_pending();
+                self.reload_recorded();
                 self.events.clear();
                 self.seen.clear();
                 self.committed_at = Some(self.mono_ns);
@@ -827,6 +859,52 @@ mod tests {
         let store = Store::open(&root.0.join("history.sqlite3")).expect("store");
         let source = Sources::open(&root.0).expect("sources");
         Service::start(Box::new(source), Ok(store), TimeZone::UTC).expect("start")
+    }
+
+    #[test]
+    fn a_device_that_goes_keeps_its_bytes_in_all() {
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true).iface("usb0", 3, true);
+        let (mut e, mut u) = ((1_000_000u64, 50_000u64), (2_000_000u64, 80_000u64));
+        root.counters(&[("eth0", e.0, e.1), ("usb0", u.0, u.1)]);
+        let mut service = start(&root);
+        for _ in 0..3 {
+            e = (e.0 + 10_000, e.1 + 1_000);
+            u = (u.0 + 5_000, u.1 + 500);
+            root.counters(&[("eth0", e.0, e.1), ("usb0", u.0, u.1)]);
+            service.wake();
+        }
+        assert!(service.commit());
+        // The phone is unplugged: its folder and its counters go.
+        std::fs::remove_dir_all(root.0.join("sys/class/net/usb0")).expect("unplug");
+        e = (e.0 + 10_000, e.1 + 1_000);
+        root.counters(&[("eth0", e.0, e.1)]);
+        service.wake();
+        let now = jiff::Timestamp::now().as_second();
+        let window = (now - 86_400, now + 86_400);
+        let all = |s: &Service| s.totals("all", window.0, window.1).expect("all");
+        assert_eq!(
+            service
+                .totals("iface:usb0", window.0, window.1)
+                .expect("usb0"),
+            (15_000, 1_500)
+        );
+        assert_eq!(
+            service
+                .totals("iface:eth0", window.0, window.1)
+                .expect("eth0"),
+            (40_000, 4_000)
+        );
+        assert_eq!(
+            all(&service),
+            (55_000, 5_500),
+            "the phone's bytes stay in All"
+        );
+        // And from the file alone, after a restart without the phone.
+        assert!(service.commit());
+        drop(service);
+        let service = start(&root);
+        assert_eq!(all(&service), (55_000, 5_500));
     }
 
     #[test]

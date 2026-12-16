@@ -94,6 +94,20 @@ pub struct Interface {
 }
 
 impl Interface {
+    /// An interface as the history recorded it: name, kind and USB, without
+    /// the kernel's device link. Only interfaces that are not ignored are
+    /// recorded, so a tunnel, WireGuard or PPP one was separate and anything
+    /// else was a device: the role comes out as it was.
+    pub fn recorded(name: String, kind: Kind, usb: bool) -> Self {
+        Interface {
+            name,
+            kind,
+            physical: !matches!(kind, Kind::Tunnel | Kind::WireGuard | Kind::Ppp),
+            usb,
+            ifindex: None,
+        }
+    }
+
     /// A plain name for what it is, used until NetworkManager gives a better
     /// one and wherever it is not running. Wording from `ui-mockup.html`.
     pub fn label(&self) -> &'static str {

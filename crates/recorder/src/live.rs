@@ -335,6 +335,11 @@ impl Live {
         self.display = display;
     }
 
+    /// The user's switches for "All".
+    pub fn membership(&self) -> &Membership {
+        &self.membership
+    }
+
     /// The user's switches for "All", applied to the interfaces known now.
     pub fn set_membership(&mut self, membership: Membership, known: &[&Known]) {
         self.membership = membership;
