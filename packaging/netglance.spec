@@ -102,6 +102,7 @@ cargo test --offline --locked --workspace --lib --bins
 
 %files
 %license LICENSE
+%doc README.md
 %{_bindir}/netglance
 %{_libexecdir}/netglance-recorder
 %{_userunitdir}/%{unit}
