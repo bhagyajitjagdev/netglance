@@ -899,6 +899,7 @@ dependencies = [
  "futures-util",
  "gio",
  "glib-unix",
+ "jiff",
  "netglance-core",
  "rustix",
  "zbus",

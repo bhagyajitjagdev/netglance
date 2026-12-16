@@ -3,27 +3,34 @@
 //!
 //! Commands for checking it by hand (they open no database and no bus):
 //! `--print-interfaces` lists what it finds, and `--sample N` takes N
-//! one-second samples and prints each as a JSON line.
+//! samples and prints each as a JSON line. Both honour the test hooks
+//! `NETGLANCE_FAKE_ROOT` and `NETGLANCE_TRACE`.
 
-mod sources;
-
-use std::collections::BTreeSet;
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gio::glib;
+use jiff::tz::TimeZone;
 use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
 use netglance_core::json::{number, optional, quote};
-use netglance_core::scope::{self, Membership, Scope};
-use netglance_core::units::{AutoUnit, Family};
+use netglance_core::scope::Membership;
 
-use sources::{Known, Sources};
+use netglance_recorder::live::{Live, Outcome};
+use netglance_recorder::sources::{self, Known, Source};
+
+/// Linux signal numbers.
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap_or("")).collect();
     match args.as_slice() {
+        [] => run(),
         ["--version"] => {
             println!("{}", netglance_core::version_line("netglance-recorder"));
             ExitCode::SUCCESS
@@ -31,7 +38,7 @@ fn main() -> ExitCode {
         ["--print-interfaces"] => print_interfaces(),
         ["--sample", n] => match n.parse::<u32>() {
             Ok(n) if (1..=86_400).contains(&n) => sample(n),
-            _ => usage("--sample takes a number of seconds from 1 to 86400"),
+            _ => usage("--sample takes a number of samples from 1 to 86400"),
         },
         _ => usage("unknown command"),
     }
@@ -40,7 +47,7 @@ fn main() -> ExitCode {
 fn usage(problem: &str) -> ExitCode {
     eprintln!(
         "netglance-recorder: {problem}\n\
-         usage: netglance-recorder [--version | --print-interfaces | --sample SECONDS]"
+         usage: netglance-recorder [--version | --print-interfaces | --sample N]"
     );
     ExitCode::from(2)
 }
@@ -76,23 +83,19 @@ fn interface_json(known: &Known, membership: &Membership) -> String {
 }
 
 fn print_interfaces() -> ExitCode {
-    let root = sources::root();
-    let sources = match Sources::open(&root) {
+    let source = match sources::open() {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
     // The user's switches arrive with the settings (task 2.6).
     let membership = Membership::default();
-    let rows: Vec<String> = sources
+    let rows: Vec<String> = source
         .known()
+        .into_iter()
         .map(|k| format!("  {}", interface_json(k, &membership)))
         .collect();
     println!("[\n{}\n]", rows.join(",\n"));
     ExitCode::SUCCESS
-}
-
-fn all_of(sources: &Sources, membership: &Membership) -> BTreeSet<String> {
-    membership.all_of(sources.known().map(|k| &k.iface))
 }
 
 fn event_json(event: &Event) -> String {
@@ -107,80 +110,141 @@ fn event_json(event: &Event) -> String {
     format!("{{\"kind\": {}, \"iface\": {}}}", quote(kind), quote(name))
 }
 
-/// Takes `n` one-second samples after a first reading and prints one JSON
-/// line for each: the speed of "All", and the bytes of each interface.
-fn sample(n: u32) -> ExitCode {
-    let root = sources::root();
-    let boot_id = match sources::boot_id(&root) {
-        Ok(id) => id,
-        Err(e) => return fail("cannot read the boot ID", &e),
+fn outcome_json(k: u32, outcome: &Outcome, live: &Live) -> String {
+    let bar = match &outcome.bar {
+        Some(b) => format!(
+            "{{\"rx_bps\": {}, \"tx_bps\": {}, \"rx\": {}, \"tx\": {}}}",
+            b.rx_bps,
+            b.tx_bps,
+            quote(format!("{} {}", b.rx_number, b.rx_unit).trim()),
+            quote(format!("{} {}", b.tx_number, b.tx_unit).trim()),
+        ),
+        None => "null".to_owned(),
     };
-    let mut sources = match Sources::open(&root) {
+    let ifaces: Vec<String> = outcome
+        .step
+        .changes
+        .iter()
+        .map(|c| {
+            format!(
+                "{}: {{\"rx\": {}, \"tx\": {}, \"in_all\": {}}}",
+                quote(&c.name),
+                c.bytes.rx,
+                c.bytes.tx,
+                live.all().contains(&c.name)
+            )
+        })
+        .collect();
+    let events: Vec<String> = outcome.step.events.iter().map(event_json).collect();
+    format!(
+        "{{\"sample\": {k}, \"elapsed\": {}, \"suspended\": {}, \"all\": {bar}, \
+         \"ifaces\": {{{}}}, \"events\": [{}]}}",
+        optional(
+            outcome
+                .step
+                .elapsed
+                .map(|e| number((e * 1e6).round() / 1e6))
+        ),
+        outcome.step.suspended,
+        ifaces.join(", "),
+        events.join(", "),
+    )
+}
+
+/// Takes a first reading, then `n` samples one second apart (or as fast as
+/// a trace gives them), and prints one JSON line for each: what the bar
+/// would show for "All", and the bytes of each interface.
+fn sample(n: u32) -> ExitCode {
+    let mut source = match sources::open() {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
-    let membership = Membership::default();
     // Nothing saved, and the first reading is only a starting point.
-    let mut engine = Engine::new(boot_id, Vec::new(), true);
-    let (mut rx_unit, mut tx_unit) = (AutoUnit::new(), AutoUnit::new());
-    let family = Family::Bytes;
-
+    let engine = Engine::new(source.boot_id(), Vec::new(), true);
+    let mut live = Live::new(engine, TimeZone::system());
     let start = Instant::now();
-    let mut all = BTreeSet::new();
     for k in 0..=n {
-        let deadline = start + Duration::from_secs(u64::from(k));
-        if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
-            std::thread::sleep(wait);
+        if source.paced() {
+            let deadline = start + Duration::from_secs(u64::from(k));
+            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
         }
-        let sample = match sources.sample() {
+        let sample = match source.sample() {
             Ok(s) => s,
             Err(e) => return fail("cannot read the network counters", &e),
         };
-        if sample.refreshed {
-            all = all_of(&sources, &membership);
+        let outcome = live.step(&sample, &source.known());
+        if k > 0 {
+            println!("{}", outcome_json(k, &outcome, &live));
         }
-        let step = engine.step(sample.clock, &sample.readings);
-        if k == 0 {
-            continue;
-        }
-        let elapsed = step.elapsed.unwrap_or(0.0);
-        let speed = scope::speed(&step, &Scope::All, &all);
-        let speed_json = match speed {
-            Some(s) => {
-                let (rxn, rxu) = rx_unit.format(s.rx, family, elapsed);
-                let (txn, txu) = tx_unit.format(s.tx, family, elapsed);
-                format!(
-                    "{{\"rx_bps\": {}, \"tx_bps\": {}, \"rx\": {}, \"tx\": {}}}",
-                    number(s.rx.round()),
-                    number(s.tx.round()),
-                    quote(&format!("{rxn} {rxu}")),
-                    quote(&format!("{txn} {txu}")),
-                )
-            }
-            None => "null".to_owned(),
-        };
-        let ifaces: Vec<String> = step
-            .changes
-            .iter()
-            .map(|c| {
-                format!(
-                    "{}: {{\"rx\": {}, \"tx\": {}, \"in_all\": {}}}",
-                    quote(&c.name),
-                    c.bytes.rx,
-                    c.bytes.tx,
-                    all.contains(&c.name)
-                )
-            })
-            .collect();
-        let events: Vec<String> = step.events.iter().map(event_json).collect();
-        println!(
-            "{{\"sample\": {k}, \"elapsed\": {}, \"suspended\": {}, \"all\": {speed_json}, \
-             \"ifaces\": {{{}}}, \"events\": [{}]}}",
-            optional(step.elapsed.map(|e| (e * 1e6).round() / 1e6)),
-            step.suspended,
-            ifaces.join(", "),
-            events.join(", "),
-        );
     }
+    ExitCode::SUCCESS
+}
+
+/// The sampling side of the running recorder.
+struct Recorder {
+    source: Box<dyn Source>,
+    live: Live,
+    /// The last read failed: say so once, and once more when it works again.
+    failing: bool,
+}
+
+impl Recorder {
+    /// One wake-up: one sample, whatever time has passed since the last.
+    fn wake(&mut self) {
+        match self.source.sample() {
+            Ok(sample) => {
+                if self.failing {
+                    eprintln!("netglance-recorder: reading the network counters works again");
+                    self.failing = false;
+                }
+                let known = self.source.known();
+                self.live.step(&sample, &known);
+            }
+            Err(e) if !self.failing => {
+                eprintln!("netglance-recorder: cannot read the network counters: {e}");
+                self.failing = true;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// The recorder proper: samples on a timer until SIGTERM or SIGINT. The
+/// history and the bus are added by the tasks that follow (2.3, 2.4).
+fn run() -> ExitCode {
+    let source = match sources::open() {
+        Ok(s) => s,
+        Err(e) => return fail("cannot read the network counters", &e),
+    };
+    let engine = Engine::new(source.boot_id(), Vec::new(), true);
+    let recorder = Rc::new(RefCell::new(Recorder {
+        source,
+        live: Live::new(engine, TimeZone::system()),
+        failing: false,
+    }));
+    recorder.borrow_mut().wake();
+
+    let main_loop = glib::MainLoop::new(None, false);
+    // GLib sets each next wake-up from the moment the last one ran, so a
+    // late tick is followed by a full interval, never by a burst to catch up;
+    // the engine measures the time that really passed.
+    let interval = Duration::from_millis(1000);
+    let _timer = glib::timeout_add_local(interval, {
+        let recorder = recorder.clone();
+        move || {
+            recorder.borrow_mut().wake();
+            glib::ControlFlow::Continue
+        }
+    });
+    for signal in [SIGTERM, SIGINT] {
+        let main_loop = main_loop.clone();
+        glib_unix::unix_signal_add_local(signal, move || {
+            main_loop.quit();
+            glib::ControlFlow::Break
+        });
+    }
+    main_loop.run();
     ExitCode::SUCCESS
 }

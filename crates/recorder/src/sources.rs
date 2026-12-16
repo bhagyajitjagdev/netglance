@@ -83,11 +83,58 @@ pub struct Known {
     pub link_bytes_per_sec: Option<u64>,
 }
 
+/// Where samples come from: the kernel, or a trace.
+pub trait Source {
+    fn sample(&mut self) -> io::Result<Sample>;
+    /// Every interface known at the last refresh, sorted by name.
+    fn known(&self) -> Vec<&Known>;
+    fn boot_id(&self) -> &str;
+    /// Whether samples follow real time, so a caller must wait between them.
+    fn paced(&self) -> bool;
+}
+
+/// The trace named by `NETGLANCE_TRACE` when it is set, otherwise the kernel
+/// under the root folder.
+pub fn open() -> io::Result<Box<dyn Source>> {
+    match std::env::var_os(crate::trace::TRACE).filter(|v| !v.is_empty()) {
+        Some(path) => Ok(Box::new(crate::trace::Replay::open(Path::new(&path))?)),
+        None => Ok(Box::new(Sources::open(&root())?)),
+    }
+}
+
+/// Wall-clock time in milliseconds since 1970.
+pub fn utc_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A reading for each counter whose interface is known and recorded.
+pub fn readings(
+    counters: &BTreeMap<String, Counters>,
+    known: &BTreeMap<String, Known>,
+) -> Vec<Reading> {
+    counters
+        .iter()
+        .filter_map(|(name, c)| {
+            let known = known.get(name)?;
+            (known.iface.role() != Role::Ignored).then(|| Reading {
+                name: name.clone(),
+                ifindex: known.iface.ifindex,
+                counters: *c,
+                link_bytes_per_sec: known.link_bytes_per_sec,
+            })
+        })
+        .collect()
+}
+
 /// One reading of every counter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
     /// Read right after the counters.
     pub clock: Clock,
+    /// Wall-clock time, read with `clock`, in milliseconds since 1970.
+    pub utc_ms: i64,
     /// Every recorded interface: ignored ones (loopback, containers) are left out.
     pub readings: Vec<Reading>,
     /// The interface table was read again for this sample, so what "All"
@@ -100,6 +147,7 @@ pub struct Sample {
 /// down, which is when an interface may have been made again.
 pub struct Sources {
     root: PathBuf,
+    boot_id: String,
     netdev: NetDev,
     known: BTreeMap<String, Known>,
     /// The names `/proc/net/dev` listed when the table was last read.
@@ -112,6 +160,7 @@ impl Sources {
     pub fn open(root: &Path) -> io::Result<Self> {
         let mut sources = Self {
             root: root.to_path_buf(),
+            boot_id: boot_id(root)?,
             netdev: NetDev::open(root)?,
             known: BTreeMap::new(),
             names: BTreeSet::new(),
@@ -120,11 +169,6 @@ impl Sources {
         };
         sources.refresh();
         Ok(sources)
-    }
-
-    /// Every interface sysfs listed at the last refresh, sorted by name.
-    pub fn known(&self) -> impl Iterator<Item = &Known> {
-        self.known.values()
     }
 
     /// How many times the table has been read.
@@ -149,10 +193,13 @@ impl Sources {
             .collect();
         self.refreshes += 1;
     }
+}
 
-    pub fn sample(&mut self) -> io::Result<Sample> {
+impl Source for Sources {
+    fn sample(&mut self) -> io::Result<Sample> {
         let counters = self.netdev.read()?;
         let clock = clock();
+        let utc_ms = utc_ms();
         let names_changed = !counters.keys().eq(self.names.iter());
         let went_down = counters.iter().any(|(name, c)| {
             self.last
@@ -164,24 +211,26 @@ impl Sources {
             self.refresh();
             self.names = counters.keys().cloned().collect();
         }
-        let readings = counters
-            .iter()
-            .filter_map(|(name, c)| {
-                let known = self.known.get(name)?;
-                (known.iface.role() != Role::Ignored).then(|| Reading {
-                    name: name.clone(),
-                    ifindex: known.iface.ifindex,
-                    counters: *c,
-                    link_bytes_per_sec: known.link_bytes_per_sec,
-                })
-            })
-            .collect();
+        let readings = readings(&counters, &self.known);
         self.last = counters;
         Ok(Sample {
             clock,
+            utc_ms,
             readings,
             refreshed,
         })
+    }
+
+    fn known(&self) -> Vec<&Known> {
+        self.known.values().collect()
+    }
+
+    fn boot_id(&self) -> &str {
+        &self.boot_id
+    }
+
+    fn paced(&self) -> bool {
+        true
     }
 }
 
