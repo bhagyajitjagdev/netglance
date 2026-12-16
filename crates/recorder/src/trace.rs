@@ -245,6 +245,11 @@ impl Source for Replay {
     fn paced(&self) -> bool {
         false
     }
+
+    /// A traced interface is up while the trace knows it.
+    fn is_up(&self, name: &str) -> bool {
+        self.known.contains_key(name)
+    }
 }
 
 #[cfg(test)]

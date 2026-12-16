@@ -96,6 +96,8 @@ pub struct Outcome {
     /// `None` when there is no speed to show: the first sample, or after a suspend.
     pub bar: Option<Bar>,
     pub step: Step,
+    /// The interface table was read again: the list may have changed.
+    pub refreshed: bool,
 }
 
 /// The live buffer keeps this many seconds.
@@ -226,6 +228,19 @@ impl Live {
         self.pending.clear();
     }
 
+    /// Forgets bytes not written yet that a clear removes: of the named
+    /// interfaces (`None`: all), in buckets starting before `before` and on
+    /// days before `first_kept_day`.
+    pub fn forget_pending(&mut self, names: Option<&[String]>, before: i64, first_kept_day: &str) {
+        let hit = |iface: &str| names.is_none_or(|n| n.iter().any(|x| x == iface));
+        self.pending
+            .buckets
+            .retain(|(ts, slot), _| !(*ts < before && hit(&slot.iface)));
+        self.pending
+            .days
+            .retain(|(day, slot), _| !(day.as_str() < first_kept_day && hit(&slot.iface)));
+    }
+
     /// The counters to save, so the next start continues from them.
     pub fn snapshot(&self) -> Vec<netglance_core::engine::Saved> {
         self.engine.snapshot()
@@ -322,7 +337,11 @@ impl Live {
                 tx_unit,
             }
         });
-        Outcome { bar, step }
+        Outcome {
+            bar,
+            step,
+            refreshed: sample.refreshed,
+        }
     }
 }
 

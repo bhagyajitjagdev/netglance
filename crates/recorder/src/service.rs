@@ -3,13 +3,16 @@
 //! the events are written in one transaction. A crash between commits loses
 //! nothing: on the next start the saved counters give the bytes of the gap.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use netglance_core::days::{day_key, last_days, local_date};
+use netglance_core::contract::{self, Health};
+use netglance_core::days::{day_bounds, day_key, last_days, local_date};
 use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
-use netglance_core::queries::Cover;
+use netglance_core::queries::{self, Cover};
 use netglance_core::scope::Scope;
 use netglance_core::store::{self, Batch, EventRow, IfaceInfo, Store};
 
@@ -19,6 +22,94 @@ use crate::sources::Source;
 
 /// Time between commits unless the settings say otherwise.
 pub const COMMIT_EVERY: Duration = Duration::from_secs(60);
+
+/// Most points one series answer may hold.
+pub const MAX_POINTS: i64 = 20_000;
+
+/// Most days one daily answer may cover: ten years.
+pub const MAX_DAYS: u32 = 3_660;
+
+/// Why a client's request was not answered.
+#[derive(Debug)]
+pub enum QueryError {
+    /// The request itself is wrong.
+    Invalid(String),
+    Store(store::Error),
+    Backup(std::io::Error),
+}
+
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QueryError::Invalid(why) => write!(f, "{why}"),
+            QueryError::Store(e) => write!(f, "{e}"),
+            QueryError::Backup(e) => {
+                write!(f, "no backup could be made, so nothing was cleared: {e}")
+            }
+        }
+    }
+}
+
+impl From<store::Error> for QueryError {
+    fn from(e: store::Error) -> Self {
+        QueryError::Store(e)
+    }
+}
+
+fn invalid(why: impl Into<String>) -> QueryError {
+    QueryError::Invalid(why.into())
+}
+
+fn parse_scope(text: &str) -> Result<Scope, QueryError> {
+    contract::parse_scope(text).ok_or_else(|| invalid(format!("not a scope: {text}")))
+}
+
+/// The first local day that starts at or after `before`: a clear removes
+/// the days before it whole.
+fn first_kept_day(before: i64, tz: &TimeZone) -> String {
+    let Some(day) = local_date(before, tz) else {
+        return if before > 0 {
+            "9999-12-31"
+        } else {
+            "0000-01-01"
+        }
+        .to_owned();
+    };
+    if day_bounds(day, tz).map(|b| b.0) == Some(before) {
+        day_key(day)
+    } else {
+        day.tomorrow()
+            .map_or_else(|_| "9999-12-31".to_owned(), day_key)
+    }
+}
+
+/// Every day from `first` to `last`, at most `MAX_DAYS`.
+fn days_between(first: Date, last: Date) -> Result<Vec<Date>, QueryError> {
+    let mut days = Vec::new();
+    let mut day = first;
+    while day <= last {
+        if days.len() >= MAX_DAYS as usize {
+            return Err(invalid("too many days for one answer"));
+        }
+        days.push(day);
+        day = day.tomorrow().map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(days)
+}
+
+/// A free name for a backup in `dir`, from the time.
+fn backup_path(dir: &Path, utc_s: i64) -> PathBuf {
+    let stamp = jiff::Timestamp::from_second(utc_s)
+        .map(|t| t.strftime("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|_| utc_s.to_string());
+    let mut path = dir.join(format!("history-{stamp}.sqlite3"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("history-{stamp}-{n}.sqlite3"));
+        n += 1;
+    }
+    path
+}
 
 fn event_row(ts: i64, event: &Event) -> EventRow {
     let (kind, name, detail) = match event {
@@ -69,7 +160,12 @@ pub struct Service {
     mono_ns: u64,
     utc_s: i64,
     read_failing: bool,
-    write_failing: bool,
+    /// What `History1.Health` reports: the last write's outcome.
+    health: Health,
+    /// The local day of a write not yet announced with `HistoryChanged`.
+    changed_day: Option<String>,
+    /// Where a backup goes before history is cleared.
+    backup_dir: Option<PathBuf>,
 }
 
 impl Service {
@@ -93,7 +189,9 @@ impl Service {
             mono_ns: 0,
             utc_s: 0,
             read_failing: false,
-            write_failing: false,
+            health: Health::Ok,
+            changed_day: None,
+            backup_dir: None,
         };
         service.wake();
         service.commit();
@@ -114,6 +212,173 @@ impl Service {
 
     pub fn set_commit_every(&mut self, every: Duration) {
         self.commit_every = every;
+    }
+
+    pub fn set_backup_dir(&mut self, dir: PathBuf) {
+        self.backup_dir = Some(dir);
+    }
+
+    pub fn health(&self) -> Health {
+        self.health
+    }
+
+    /// The local day of the last write, once per write: for `HistoryChanged`.
+    pub fn take_changed_day(&mut self) -> Option<String> {
+        self.changed_day.take()
+    }
+
+    fn today(&self) -> Option<Date> {
+        local_date(self.utc_s, self.live.tz())
+    }
+
+    fn cover<'a>(&'a self, scope: &'a Scope) -> Cover<'a> {
+        Cover {
+            scope,
+            all: self.live.all(),
+            pending: Some(self.live.pending()),
+        }
+    }
+
+    /// Every recorded interface present now: name, kind, label, up, in All.
+    pub fn interfaces(&self) -> Vec<(String, String, String, bool, bool)> {
+        self.source
+            .known()
+            .into_iter()
+            .map(|k| &k.iface)
+            .filter(|i| i.role() != Role::Ignored)
+            .map(|i| {
+                (
+                    i.name.clone(),
+                    i.kind.key().to_owned(),
+                    i.label().to_owned(),
+                    self.source.is_up(&i.name),
+                    self.live.all().contains(&i.name),
+                )
+            })
+            .collect()
+    }
+
+    /// The last `days` local days for a scope, oldest first.
+    pub fn daily(&self, scope: &str, days: u32) -> Result<Vec<(String, u64, u64)>, QueryError> {
+        if !(1..=MAX_DAYS).contains(&days) {
+            return Err(invalid(format!("days must be from 1 to {MAX_DAYS}")));
+        }
+        let scope = parse_scope(scope)?;
+        let today = self
+            .today()
+            .ok_or_else(|| invalid("the clock is out of range"))?;
+        Ok(self
+            .store
+            .daily(&last_days(today, days as usize), self.cover(&scope))?
+            .into_iter()
+            .map(|(day, c)| (day_key(day), c.rx, c.tx))
+            .collect())
+    }
+
+    /// Bytes between two moments, from the 5-minute rows.
+    pub fn totals(&self, scope: &str, from: i64, to: i64) -> Result<(u64, u64), QueryError> {
+        if from > to {
+            return Err(invalid("the range ends before it starts"));
+        }
+        let scope = parse_scope(scope)?;
+        let c = self.store.totals(from, to, self.cover(&scope))?;
+        Ok((c.rx, c.tx))
+    }
+
+    /// A series between two moments: `5min`, `hour` (local hours), `day`
+    /// (local days) or `month`. Each point is the UTC start of its step.
+    pub fn series(
+        &self,
+        scope: &str,
+        from: i64,
+        to: i64,
+        step: &str,
+    ) -> Result<Vec<(i64, u64, u64)>, QueryError> {
+        if from >= to {
+            return Ok(Vec::new());
+        }
+        let scope = parse_scope(scope)?;
+        let tz = self.live.tz();
+        let cover = self.cover(&scope);
+        let fine = |seconds: i64, step| -> Result<Vec<(i64, u64, u64)>, QueryError> {
+            if (to - from) / seconds > MAX_POINTS {
+                return Err(invalid("too long a range for this step"));
+            }
+            Ok(self
+                .store
+                .series(from, to, step, tz, cover)?
+                .into_iter()
+                .map(|(t, c)| (t, c.rx, c.tx))
+                .collect())
+        };
+        let start = |d: Date| day_bounds(d, tz).map_or(0, |b| b.0);
+        match step {
+            "5min" => fine(
+                netglance_core::days::BUCKET_SECONDS,
+                queries::Step::FiveMinutes,
+            ),
+            "hour" => fine(3600, queries::Step::Hour),
+            "day" | "month" => {
+                let first =
+                    local_date(from, tz).ok_or_else(|| invalid("the range is out of range"))?;
+                let last =
+                    local_date(to - 1, tz).ok_or_else(|| invalid("the range is out of range"))?;
+                if step == "day" {
+                    let days = days_between(first, last)?;
+                    return Ok(self
+                        .store
+                        .daily(&days, cover)?
+                        .into_iter()
+                        .map(|(d, c)| (start(d), c.rx, c.tx))
+                        .collect());
+                }
+                let months = (i64::from(last.year()) * 12 + i64::from(last.month()))
+                    - (i64::from(first.year()) * 12 + i64::from(first.month()))
+                    + 1;
+                let keys =
+                    queries::last_months(last, usize::try_from(months).unwrap_or(0).min(1200));
+                Ok(self
+                    .store
+                    .monthly(&keys, cover)?
+                    .into_iter()
+                    .map(|(key, c)| {
+                        let first_day =
+                            jiff::civil::Date::strptime("%Y-%m-%d", format!("{key}-01")).ok();
+                        (first_day.map_or(0, start), c.rx, c.tx)
+                    })
+                    .collect())
+            }
+            _ => Err(invalid(format!("not a step: {step}"))),
+        }
+    }
+
+    /// The live buffer, for the bar's scope.
+    pub fn recent(&self, seconds: u32) -> Vec<(u64, u64, u64)> {
+        self.live.recent(seconds)
+    }
+
+    /// Deletes a scope's history from before a moment, after writing a
+    /// backup; `all` here means every interface. Returns the rows deleted.
+    pub fn clear_history(&mut self, scope: &str, before: i64) -> Result<usize, QueryError> {
+        let names = match parse_scope(scope)? {
+            Scope::All => None,
+            Scope::One(name) => Some(vec![name]),
+            Scope::Set(_) => return Err(invalid("one interface or all")),
+        };
+        if let Some(dir) = &self.backup_dir {
+            crate::saving::make_private_dir(dir).map_err(QueryError::Backup)?;
+            self.store
+                .backup(&backup_path(dir, self.utc_s))
+                .map_err(|e| QueryError::Backup(std::io::Error::other(e.to_string())))?;
+        }
+        let first_kept = first_kept_day(before, self.live.tz());
+        let deleted = self
+            .store
+            .clear(names.as_deref(), before, &first_kept, self.utc_s)?;
+        self.live
+            .forget_pending(names.as_deref(), before, &first_kept);
+        self.changed_day = self.today().map(day_key);
+        Ok(deleted)
     }
 
     /// Changes what the bar shows.
@@ -202,17 +467,18 @@ impl Service {
                 self.live.clear_pending();
                 self.events.clear();
                 self.committed_at = Some(self.mono_ns);
-                if self.write_failing {
+                self.changed_day = self.today().map(day_key);
+                if self.health != Health::Ok {
                     log::info("writing the history works again");
-                    self.write_failing = false;
+                    self.health = Health::Ok;
                 }
                 true
             }
             Err(e) => {
-                if !self.write_failing {
+                if self.health == Health::Ok {
                     log::error(&format!("cannot write the history: {e}"));
-                    self.write_failing = true;
                 }
+                self.health = e.health();
                 // Try again after another interval, not at every sample.
                 self.committed_at = Some(self.mono_ns);
                 false

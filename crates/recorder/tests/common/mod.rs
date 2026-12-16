@@ -240,3 +240,133 @@ pub fn totals(path: &Path) -> Counters {
             tx: sum.tx + r.bytes.tx,
         })
 }
+
+/// Runs `f` and fails the test if it takes longer than `seconds`.
+pub async fn within<F: std::future::Future>(seconds: u64, what: &str, f: F) -> F::Output {
+    use futures_util::future::{Either, select};
+    match select(
+        Box::pin(f),
+        Box::pin(gio::glib::timeout_future(Duration::from_secs(seconds))),
+    )
+    .await
+    {
+        Either::Left((out, _)) => out,
+        Either::Right(_) => panic!("timed out waiting for {what}"),
+    }
+}
+
+/// Calls a method on the recorder's object.
+pub async fn call<R>(
+    conn: &zbus::Connection,
+    interface: &str,
+    method: &str,
+    args: &(impl zbus::export::serde::Serialize + zbus::zvariant::DynamicType),
+) -> zbus::Result<R>
+where
+    R: for<'d> zbus::export::serde::Deserialize<'d> + zbus::zvariant::Type,
+{
+    let reply = conn
+        .call_method(
+            Some(netglance_core::contract::BUS_NAME),
+            netglance_core::contract::object_path().as_str(),
+            Some(interface),
+            method,
+            args,
+        )
+        .await?;
+    reply.body().deserialize::<R>()
+}
+
+/// Reads a property of the recorder's object.
+pub async fn property(
+    conn: &zbus::Connection,
+    interface: &str,
+    name: &str,
+) -> zbus::zvariant::OwnedValue {
+    call(
+        conn,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &(interface, name),
+    )
+    .await
+    .expect("Get")
+}
+
+/// A client connection to the private bus.
+pub async fn connect(bus: &PrivateBus) -> zbus::Connection {
+    zbus::connection::Builder::address(bus.address.as_str())
+        .expect("address")
+        .build()
+        .await
+        .expect("connect")
+}
+
+/// A stream of one signal of one interface.
+pub async fn signals(
+    conn: &zbus::Connection,
+    interface: &str,
+    member: &str,
+) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface(interface)
+        .expect("interface")
+        .member(member)
+        .expect("member")
+        .build();
+    zbus::MessageStream::for_match_rule(rule, conn, None)
+        .await
+        .expect("subscribe")
+}
+
+/// The members of one interface in introspection XML, as comparable lines:
+/// `method Name in:s in:u out:a(stt)`, `signal Name t t`, `property Name s read`.
+/// Argument names and annotations are left out.
+pub fn members(xml: &str, interface: &str) -> Vec<String> {
+    let attr = |tag: &str, key: &str| -> Option<String> {
+        let start = tag.find(&format!("{key}=\""))? + key.len() + 2;
+        let end = tag[start..].find('"')? + start;
+        Some(tag[start..end].to_owned())
+    };
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut current: Option<String> = None;
+    for piece in xml.split('<').skip(1) {
+        let tag = piece.split('>').next().unwrap_or("");
+        let name = tag.split_whitespace().next().unwrap_or("");
+        match name {
+            "interface" => inside = attr(tag, "name").as_deref() == Some(interface),
+            "/interface" => inside = false,
+            _ if !inside => {}
+            "method" | "signal" => {
+                let line = format!("{name} {}", attr(tag, "name").unwrap_or_default());
+                if tag.ends_with('/') {
+                    out.push(line);
+                } else {
+                    current = Some(line);
+                }
+            }
+            "/method" | "/signal" => out.extend(current.take()),
+            "arg" => {
+                if let Some(line) = current.as_mut() {
+                    let kind = attr(tag, "type").unwrap_or_default();
+                    match attr(tag, "direction") {
+                        Some(d) => line.push_str(&format!(" {d}:{kind}")),
+                        None if line.starts_with("method") => line.push_str(&format!(" in:{kind}")),
+                        None => line.push_str(&format!(" {kind}")),
+                    }
+                }
+            }
+            "property" => out.push(format!(
+                "property {} {} {}",
+                attr(tag, "name").unwrap_or_default(),
+                attr(tag, "type").unwrap_or_default(),
+                attr(tag, "access").unwrap_or_default()
+            )),
+            _ => {}
+        }
+    }
+    out.sort();
+    out
+}

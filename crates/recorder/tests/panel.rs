@@ -7,14 +7,12 @@
 
 mod common;
 
-use std::future::Future;
 use std::time::{Duration, Instant};
 
-use common::{PrivateBus, Scratch, command, start};
+use common::{PrivateBus, Scratch, call, command, property, start, within};
 use futures_util::StreamExt;
-use futures_util::future::{Either, select};
 use gio::glib;
-use netglance_core::contract::{self, BUS_NAME, PANEL};
+use netglance_core::contract::PANEL;
 use netglance_core::store::Store;
 use zbus::zvariant::OwnedValue;
 use zbus::{Connection, MatchRule, MessageStream};
@@ -52,18 +50,6 @@ fn trace() -> String {
 
 type Tick = (u64, u64, String, String, String, String);
 
-async fn within<F: Future>(seconds: u64, what: &str, f: F) -> F::Output {
-    match select(
-        Box::pin(f),
-        Box::pin(glib::timeout_future(Duration::from_secs(seconds))),
-    )
-    .await
-    {
-        Either::Left((out, _)) => out,
-        Either::Right(_) => panic!("timed out waiting for {what}"),
-    }
-}
-
 async fn next_tick(ticks: &mut MessageStream) -> Tick {
     let message = within(5, "a Tick", ticks.next())
         .await
@@ -72,7 +58,7 @@ async fn next_tick(ticks: &mut MessageStream) -> Tick {
     message.body().deserialize::<Tick>().expect("Tick body")
 }
 
-async fn call<R>(
+async fn panel<R>(
     conn: &Connection,
     method: &str,
     args: &(impl zbus::export::serde::Serialize + zbus::zvariant::DynamicType),
@@ -80,30 +66,11 @@ async fn call<R>(
 where
     R: for<'d> zbus::export::serde::Deserialize<'d> + zbus::zvariant::Type,
 {
-    let reply = conn
-        .call_method(
-            Some(BUS_NAME),
-            contract::object_path().as_str(),
-            Some(PANEL),
-            method,
-            args,
-        )
-        .await?;
-    reply.body().deserialize::<R>()
+    call(conn, PANEL, method, args).await
 }
 
-async fn property(conn: &Connection, name: &str) -> OwnedValue {
-    let reply = conn
-        .call_method(
-            Some(BUS_NAME),
-            contract::object_path().as_str(),
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(PANEL, name),
-        )
-        .await
-        .expect("Get");
-    reply.body().deserialize::<OwnedValue>().expect("value")
+async fn prop(conn: &Connection, name: &str) -> OwnedValue {
+    property(conn, PANEL, name).await
 }
 
 fn string(v: OwnedValue) -> String {
@@ -159,7 +126,7 @@ fn panel_ticks_switches_and_answers_the_week() {
 
         // The picker: All, then devices, then tunnels.
         let sources: Vec<(String, String, String, String)> =
-            call(&conn, "ListSources", &()).await.expect("ListSources");
+            panel(&conn, "ListSources", &()).await.expect("ListSources");
         let want = [
             ("all", "All Networks", "", "all"),
             ("iface:wlp0s20f3", "Wi-Fi", "wlp0s20f3", "wifi"),
@@ -179,7 +146,7 @@ fn panel_ticks_switches_and_answers_the_week() {
         }
 
         // SetSource: the next Ticks are the tunnel's.
-        call::<()>(&conn, "SetSource", &("iface:wg0",))
+        panel::<()>(&conn, "SetSource", &("iface:wg0",))
             .await
             .expect("SetSource");
         let mut switched = false;
@@ -193,27 +160,26 @@ fn panel_ticks_switches_and_answers_the_week() {
             }
         }
         assert!(switched, "the Ticks did not follow SetSource");
-        let err = call::<()>(&conn, "SetSource", &("iface:nope",))
+        let err = panel::<()>(&conn, "SetSource", &("iface:nope",))
             .await
             .expect_err("refused");
         assert!(err.to_string().contains("InvalidArgs"), "{err}");
 
         // The properties.
-        assert_eq!(string(property(&conn, "Source").await), "iface:wg0");
-        assert_eq!(string(property(&conn, "SourceLabel").await), "VPN");
-        assert_eq!(string(property(&conn, "Show").await), "both");
+        assert_eq!(string(prop(&conn, "Source").await), "iface:wg0");
+        assert_eq!(string(prop(&conn, "SourceLabel").await), "VPN");
+        assert_eq!(string(prop(&conn, "Show").await), "both");
         assert_eq!(
-            u32::try_from(property(&conn, "ApiVersion").await).expect("u"),
+            u32::try_from(prop(&conn, "ApiVersion").await).expect("u"),
             1
         );
-        let samples: Vec<String> =
-            Vec::try_from(property(&conn, "NumberSamples").await).expect("as");
+        let samples: Vec<String> = Vec::try_from(prop(&conn, "NumberSamples").await).expect("as");
         assert_eq!(samples, ["8.88", "88.8", "888"]);
-        let units: Vec<String> = Vec::try_from(property(&conn, "UnitSamples").await).expect("as");
+        let units: Vec<String> = Vec::try_from(prop(&conn, "UnitSamples").await).expect("as");
         assert_eq!(units, ["kB/s", "MB/s", "GB/s", "TB/s"]);
 
         // Back to All; once the trace has ended the Ticks fall to zero.
-        call::<()>(&conn, "SetSource", &("all",))
+        panel::<()>(&conn, "SetSource", &("all",))
             .await
             .expect("SetSource");
         loop {
@@ -222,7 +188,7 @@ fn panel_ticks_switches_and_answers_the_week() {
                 break;
             }
         }
-        let week: Vec<(String, u64, u64)> = call(&conn, "GetWeek", &()).await.expect("GetWeek");
+        let week: Vec<(String, u64, u64)> = panel(&conn, "GetWeek", &()).await.expect("GetWeek");
         week
     });
 

@@ -220,6 +220,8 @@ pub enum Health {
     NewerHistory,
     /// The clock looks wrong; bytes are held until it is right.
     ClockUnsynced,
+    /// Writing failed for another reason; the journal says which.
+    WriteFailed,
 }
 
 impl Health {
@@ -231,6 +233,7 @@ impl Health {
             Health::Damaged => "damaged",
             Health::NewerHistory => "newer-history",
             Health::ClockUnsynced => "clock-unsynced",
+            Health::WriteFailed => "write-failed",
         }
     }
 }
@@ -392,6 +395,7 @@ mod tests {
             Health::Damaged,
             Health::NewerHistory,
             Health::ClockUnsynced,
+            Health::WriteFailed,
         ];
         let keys: std::collections::BTreeSet<_> = all.iter().map(|h| h.key()).collect();
         assert_eq!(keys.len(), all.len());

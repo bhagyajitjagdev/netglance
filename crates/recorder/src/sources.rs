@@ -91,6 +91,8 @@ pub trait Source: Send {
     fn boot_id(&self) -> &str;
     /// Whether samples follow real time, so a caller must wait between them.
     fn paced(&self) -> bool;
+    /// Whether an interface is up now.
+    fn is_up(&self, name: &str) -> bool;
 }
 
 /// The trace named by `NETGLANCE_TRACE` when it is set, otherwise the kernel
@@ -231,6 +233,10 @@ impl Source for Sources {
 
     fn paced(&self) -> bool {
         true
+    }
+
+    fn is_up(&self, name: &str) -> bool {
+        interfaces::is_up(&self.root, name)
     }
 }
 

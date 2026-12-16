@@ -12,7 +12,8 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::counters::Counters;
 use crate::engine::Saved;
@@ -108,6 +109,26 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// What `History1.Health` reports for this error.
+    pub fn health(&self) -> crate::contract::Health {
+        use crate::contract::Health;
+        use rusqlite::ErrorCode;
+        match self {
+            Error::NewerSchema { .. } => Health::NewerHistory,
+            Error::BadPath(_) => Health::WriteFailed,
+            Error::Sqlite(e) => match e.sqlite_error_code() {
+                Some(ErrorCode::DiskFull) => Health::DiskFull,
+                Some(ErrorCode::ReadOnly | ErrorCode::PermissionDenied | ErrorCode::CannotOpen) => {
+                    Health::ReadOnly
+                }
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Health::Damaged,
+                _ => Health::WriteFailed,
+            },
+        }
+    }
+}
 
 /// Where bytes belong: an interface, and the network it was connected to
 /// (a NetworkManager connection UUID), when known.
@@ -393,6 +414,55 @@ impl Store {
         // Hands the freed pages back to the file system (auto_vacuum is
         // INCREMENTAL), outside the transaction. The pragma frees pages one
         // step at a time, so it is stepped until it is done.
+        let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+        Ok(deleted)
+    }
+
+    /// Deletes the history of some interfaces (`None`: all of them) from
+    /// before a moment: 5-minute rows from before `before` (UTC seconds) and
+    /// daily rows of local days before `first_kept_day` (a `days::day_key`),
+    /// which the caller sets to the first day that starts at or after
+    /// `before`. Counter state stays, so nothing is counted again. Returns
+    /// the rows deleted.
+    pub fn clear(
+        &mut self,
+        names: Option<&[String]>,
+        before: i64,
+        first_kept_day: &str,
+        now: i64,
+    ) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
+        let (filter, mut values): (String, Vec<Value>) = match names {
+            None => (String::new(), Vec::new()),
+            Some(names) => (
+                format!(
+                    " AND iface_id IN (SELECT id FROM iface WHERE name IN ({}))",
+                    vec!["?"; names.len().max(1)].join(", ")
+                ),
+                names.iter().cloned().map(Value::Text).collect(),
+            ),
+        };
+        values.insert(0, Value::Integer(before));
+        let mut deleted = tx.execute(
+            &format!("DELETE FROM bucket WHERE ts < ?{filter}"),
+            params_from_iter(values.iter()),
+        )?;
+        values[0] = Value::Text(first_kept_day.to_owned());
+        deleted += tx.execute(
+            &format!("DELETE FROM daily WHERE day < ?{filter}"),
+            params_from_iter(values.iter()),
+        )?;
+        let which = names.map_or_else(|| "every interface".to_owned(), |n| n.join(", "));
+        tx.execute(
+            "INSERT INTO event (ts, kind, iface, detail) VALUES (?1, 'clear', NULL, ?2)",
+            params![
+                now,
+                format!("{deleted} rows of {which} from before {before} removed")
+            ],
+        )?;
+        tx.commit()?;
         let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum")?;
         let mut rows = stmt.query([])?;
         while rows.next()?.is_some() {}
@@ -861,6 +931,63 @@ pub(crate) mod tests {
         assert_eq!(pragma(&store, "freelist_count"), 0);
         assert!(pragma(&store, "page_count") < pages_before);
         assert_eq!(store.events().expect("events")[0].kind, "prune");
+    }
+
+    #[test]
+    fn clearing_removes_only_the_scope_before_the_moment() {
+        let folder = Folder::new();
+        let mut store = Store::open(&folder.file()).expect("open");
+        let first = 1_760_000_100;
+        let mut pending = Pending::default();
+        for (iface, d) in [("wlan0", 0), ("wlan0", 1), ("wlan0", 2), ("wg0", 0)] {
+            let ts = first + d * 86_400;
+            let day = format!("2025-10-{:02}", 9 + d);
+            pending.add(
+                ts,
+                &day,
+                &Slot::new(iface, None),
+                Counters { rx: 10, tx: 1 },
+            );
+        }
+        store
+            .commit(&Batch {
+                now: first,
+                pending: Some(&pending),
+                ..Default::default()
+            })
+            .expect("commit");
+        // wlan0 before the third day: two days of buckets and daily rows.
+        let names = ["wlan0".to_owned()];
+        let deleted = store
+            .clear(
+                Some(&names),
+                first + 2 * 86_400,
+                "2025-10-11",
+                first + 3 * 86_400,
+            )
+            .expect("clear");
+        assert_eq!(deleted, 4);
+        let days: Vec<(String, String)> = store
+            .daily_rows()
+            .expect("days")
+            .into_iter()
+            .map(|r| (r.day, r.iface))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                ("2025-10-09".to_owned(), "wg0".to_owned()),
+                ("2025-10-11".to_owned(), "wlan0".to_owned())
+            ]
+        );
+        assert_eq!(store.bucket_rows().expect("buckets").len(), 2);
+        // Everything.
+        store
+            .clear(None, i64::MAX, "9999-12-31", 0)
+            .expect("clear all");
+        assert!(store.daily_rows().expect("days").is_empty());
+        assert!(store.bucket_rows().expect("buckets").is_empty());
+        assert_eq!(store.events().expect("events").len(), 2);
     }
 
     #[test]

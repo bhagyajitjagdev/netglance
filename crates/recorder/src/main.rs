@@ -20,7 +20,7 @@ use netglance_core::scope::Membership;
 use netglance_core::store::Store;
 use zbus::object_server::SignalEmitter;
 
-use netglance_recorder::bus::{self, Panel};
+use netglance_recorder::bus::{self, History, Panel};
 use netglance_recorder::live::{Live, Outcome};
 use netglance_recorder::log;
 use netglance_recorder::saving::{self, Lock, LockError};
@@ -217,10 +217,11 @@ fn run() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
-    let service = match Service::start(source, store, TimeZone::system()) {
+    let mut service = match Service::start(source, store, TimeZone::system()) {
         Ok(service) => service,
         Err(e) => return fail(&format!("cannot read {}", path.display()), &e),
     };
+    service.set_backup_dir(data.join("backup"));
     let shared = bus::shared(service);
     let context = glib::MainContext::default();
     // The bus name is requested without queueing: if another recorder has
@@ -231,6 +232,12 @@ fn run() -> ExitCode {
             .serve_at(
                 contract::object_path(),
                 Panel {
+                    shared: shared.clone(),
+                },
+            )?
+            .serve_at(
+                contract::object_path(),
+                History {
                     shared: shared.clone(),
                 },
             )?
@@ -281,8 +288,32 @@ fn run() -> ExitCode {
     let interval = Duration::from_millis(1000);
     let _timer = glib::timeout_add_local(interval, {
         let shared = shared.clone();
+        let conn = conn.clone();
+        let mut health = bus::lock(&shared).service.health();
         move || {
-            let bar = bus::lock(&shared).service.wake().and_then(|o| o.bar);
+            let (bar, refreshed, changed_day, now) = {
+                let mut state = bus::lock(&shared);
+                let outcome = state.service.wake();
+                let refreshed = outcome.as_ref().is_some_and(|o| o.refreshed);
+                let bar = outcome.and_then(|o| o.bar);
+                (
+                    bar,
+                    refreshed,
+                    state.service.take_changed_day(),
+                    state.service.health(),
+                )
+            };
+            let health_changed = std::mem::replace(&mut health, now) != now;
+            if let Some(conn) = &conn
+                && (changed_day.is_some() || health_changed || refreshed)
+            {
+                glib::spawn_future_local(bus::announce(
+                    conn.clone(),
+                    changed_day,
+                    health_changed,
+                    refreshed,
+                ));
+            }
             if let (Some(bar), Some(emitter)) = (bar, emitter.clone()) {
                 glib::spawn_future_local(async move {
                     let sent = Panel::tick(

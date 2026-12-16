@@ -157,6 +157,27 @@ pub fn link_speed(root: &Path, name: &str) -> Option<u64> {
         .then_some(mbit * 125_000)
 }
 
+/// `IFF_UP` from the kernel's `if.h`: the interface was brought up.
+const FLAG_UP: u32 = 0x1;
+
+/// Whether an interface is up now. `operstate` says `up` for a device with a
+/// link; tunnels such as WireGuard say `unknown` while working, so for them
+/// the administrative up flag decides.
+pub fn is_up(root: &Path, name: &str) -> bool {
+    let dir = root.join("sys/class/net").join(name);
+    match fs::read_to_string(dir.join("operstate"))
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("up") => true,
+        Ok("unknown") => fs::read_to_string(dir.join("flags"))
+            .ok()
+            .and_then(|f| u32::from_str_radix(f.trim().trim_start_matches("0x"), 16).ok())
+            .is_some_and(|flags| flags & FLAG_UP != 0),
+        _ => false,
+    }
+}
+
 /// One interface by name, or `None` when it is not there.
 pub fn read_one(root: &Path, name: &str) -> Option<Interface> {
     let dir = root.join("sys/class/net").join(name);
@@ -374,6 +395,31 @@ mod tests {
             fs::write(&speed, text).expect("speed");
             assert_eq!(link_speed(&t.0, "enp7s0f1"), want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn up_means_a_link_or_a_working_tunnel() {
+        let t = Tree::new();
+        t.iface("enp7s0f1", 1, "", Some("pci"), &[])
+            .iface("wg0", 65534, "wireguard", None, &[]);
+        let net = t.0.join("sys/class/net");
+        let set = |name: &str, state: &str, flags: &str| {
+            fs::write(net.join(name).join("operstate"), state).expect("operstate");
+            fs::write(net.join(name).join("flags"), flags).expect("flags");
+        };
+        assert!(!is_up(&t.0, "enp7s0f1"), "no operstate file");
+        set("enp7s0f1", "up\n", "0x1003\n");
+        assert!(is_up(&t.0, "enp7s0f1"));
+        set("enp7s0f1", "down\n", "0x1003\n");
+        assert!(
+            !is_up(&t.0, "enp7s0f1"),
+            "cable out, still administratively up"
+        );
+        set("wg0", "unknown\n", "0x91\n");
+        assert!(is_up(&t.0, "wg0"));
+        set("wg0", "unknown\n", "0x90\n");
+        assert!(!is_up(&t.0, "wg0"));
+        assert!(!is_up(&t.0, "missing0"));
     }
 
     #[test]

@@ -229,3 +229,122 @@ pub async fn forget_vanished(conn: zbus::Connection, shared: Shared) {
         }
     }
 }
+
+fn query_error(e: crate::service::QueryError) -> fdo::Error {
+    match e {
+        crate::service::QueryError::Invalid(why) => fdo::Error::InvalidArgs(why),
+        other => fdo::Error::Failed(other.to_string()),
+    }
+}
+
+/// What the app uses. Every answer includes the bytes not written yet.
+pub struct History {
+    pub shared: Shared,
+}
+
+#[interface(name = "io.github.bhagyajitjagdev.Netglance.History1")]
+impl History {
+    #[zbus(property)]
+    fn api_version(&self) -> u32 {
+        API_VERSION
+    }
+
+    /// name, kind, label, up, counted in All.
+    #[zbus(property)]
+    fn interfaces(&self) -> Vec<(String, String, String, bool, bool)> {
+        lock(&self.shared).service.interfaces()
+    }
+
+    #[zbus(property)]
+    fn health(&self) -> String {
+        lock(&self.shared).service.health().key().to_owned()
+    }
+
+    /// After each write, with the local day written.
+    #[zbus(signal)]
+    pub async fn history_changed(emitter: &SignalEmitter<'_>, local_day: &str) -> zbus::Result<()>;
+
+    fn get_daily(&self, scope: String, days: u32) -> fdo::Result<Vec<(String, u64, u64)>> {
+        lock(&self.shared)
+            .service
+            .daily(&scope, days)
+            .map_err(query_error)
+    }
+
+    #[zbus(out_args("rx", "tx"))]
+    fn get_totals(&self, scope: String, from_utc: i64, to_utc: i64) -> fdo::Result<(u64, u64)> {
+        lock(&self.shared)
+            .service
+            .totals(&scope, from_utc, to_utc)
+            .map_err(query_error)
+    }
+
+    fn get_series(
+        &self,
+        scope: String,
+        from_utc: i64,
+        to_utc: i64,
+        step: String,
+    ) -> fdo::Result<Vec<(i64, u64, u64)>> {
+        lock(&self.shared)
+            .service
+            .series(&scope, from_utc, to_utc, &step)
+            .map_err(query_error)
+    }
+
+    fn get_recent(&self, seconds: u32) -> Vec<(u64, u64, u64)> {
+        lock(&self.shared).service.recent(seconds)
+    }
+
+    async fn clear_history(
+        &self,
+        scope: String,
+        before_utc: i64,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<()> {
+        let day = {
+            let mut state = lock(&self.shared);
+            state
+                .service
+                .clear_history(&scope, before_utc)
+                .map_err(query_error)?;
+            state.service.take_changed_day()
+        };
+        if let Some(day) = day {
+            Self::history_changed(&emitter, &day).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Announces what changed after a wake-up: a write (`HistoryChanged`), the
+/// health, and the interface list.
+pub async fn announce(
+    conn: zbus::Connection,
+    changed_day: Option<String>,
+    health: bool,
+    interfaces: bool,
+) {
+    let path = contract::object_path();
+    let Ok(iface) = conn
+        .object_server()
+        .interface::<_, History>(path.as_str())
+        .await
+    else {
+        return;
+    };
+    let emitter = iface.signal_emitter();
+    let mut sent = Ok(());
+    if let Some(day) = changed_day {
+        sent = sent.and(History::history_changed(emitter, &day).await);
+    }
+    if health {
+        sent = sent.and(iface.get().await.health_changed(emitter).await);
+    }
+    if interfaces {
+        sent = sent.and(iface.get().await.interfaces_changed(emitter).await);
+    }
+    if let Err(e) = sent {
+        crate::log::warning(&format!("cannot announce a change: {e}"));
+    }
+}
