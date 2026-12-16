@@ -53,17 +53,19 @@ ui-dump: build
 # screenshots go to target/ext-check/. EXT_CHECK_SCALE=2 takes the screenshots
 # at 200% instead of running every check; EXT_CHECK_MODE=shots does that at
 # any scale. HEADLESS_DEVKIT=1 runs it in a visible devkit window instead.
-# Phase 0 checks the proof extension.
-EXT_CHECK_EXT    ?= $(ROOT)/spikes/extension
-EXT_CHECK_SCRIPT ?= $(ROOT)/spikes/extension/check.js
-EXT_CHECK_FEEDER ?= $(ROOT)/target/debug/spike-runtime
+# The check script and the extension it checks are written in Phase 3; the
+# Phase 0 proof's script is in git (commit 542c4b0, spikes/extension/check.js).
+EXT_CHECK_EXT    ?= $(ROOT)/extension
+EXT_CHECK_SCRIPT ?= $(ROOT)/tests/extension/check.js
+EXT_CHECK_FEEDER ?= $(ROOT)/target/debug/netglance-recorder
 EXT_CHECK_SCALE  ?= 1
 EXT_CHECK_CPU    ?= 30
 EXT_CHECK_MODE   ?= $(if $(filter-out 1,$(EXT_CHECK_SCALE)),shots,full)
 EXT_CHECK_OUT    := $(ROOT)/target/ext-check$(if $(filter-out 1,$(EXT_CHECK_SCALE)),-$(EXT_CHECK_SCALE)x)$(if $(HEADLESS_DEVKIT),-devkit)
 
 ext-check:
-	cd "$(ROOT)" && cargo build -q -p spike-runtime
+	@test -f "$(EXT_CHECK_SCRIPT)" || { echo "ext-check: $(EXT_CHECK_SCRIPT) does not exist yet (Phase 3 writes it)"; exit 1; }
+	cd "$(ROOT)" && cargo build -q -p netglance-recorder
 	rm -rf "$(EXT_CHECK_OUT)" && install -d "$(EXT_CHECK_OUT)/pack"
 	gnome-extensions pack --force --out-dir "$(EXT_CHECK_OUT)/pack" "$(EXT_CHECK_EXT)"
 	python3 -I -m zipfile -e "$(EXT_CHECK_OUT)"/pack/*.shell-extension.zip "$(EXT_CHECK_OUT)/extension"

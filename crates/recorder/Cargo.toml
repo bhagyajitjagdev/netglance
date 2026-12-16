@@ -16,6 +16,8 @@ netglance-core.workspace = true
 gio.workspace = true
 zbus.workspace = true
 rustix.workspace = true
+glib-unix.workspace = true
+futures-util.workspace = true
 
 [lints]
 workspace = true

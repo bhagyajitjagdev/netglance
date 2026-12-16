@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-# spikes/ holds Phase 0 proofs only; they are deleted when the phase ends.
-members = ["crates/core", "crates/recorder", "crates/app", "spikes/runtime"]
+members = ["crates/core", "crates/recorder", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
