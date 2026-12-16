@@ -84,6 +84,8 @@ pub enum Error {
         found: i64,
         known: i64,
     },
+    /// A path SQLite cannot be given (not valid UTF-8).
+    BadPath(std::path::PathBuf),
 }
 
 impl From<rusqlite::Error> for Error {
@@ -100,6 +102,7 @@ impl fmt::Display for Error {
                 f,
                 "the history was written by a newer Netglance (schema {found}, this one knows {known})"
             ),
+            Error::BadPath(p) => write!(f, "cannot use the path {}", p.display()),
         }
     }
 }
@@ -369,6 +372,40 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes 5-minute rows from before `cutoff` (UTC seconds) and gives
+    /// the space back. Daily totals are kept. Returns the rows deleted.
+    pub fn prune(&mut self, cutoff: i64, now: i64) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
+        let deleted = tx.execute("DELETE FROM bucket WHERE ts < ?1", [cutoff])?;
+        if deleted > 0 {
+            tx.execute(
+                "INSERT INTO event (ts, kind, iface, detail) VALUES (?1, 'prune', NULL, ?2)",
+                params![
+                    now,
+                    format!("{deleted} five-minute rows from before {cutoff}")
+                ],
+            )?;
+        }
+        tx.commit()?;
+        // Hands the freed pages back to the file system (auto_vacuum is
+        // INCREMENTAL), outside the transaction. The pragma frees pages one
+        // step at a time, so it is stepped until it is done.
+        let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+        Ok(deleted)
+    }
+
+    /// Writes a consistent copy to `path`, which must not exist yet. Unlike
+    /// copying the file, this includes commits still in the write-ahead log.
+    pub fn backup(&self, path: &Path) -> Result<(), Error> {
+        let target = path
+            .to_str()
+            .ok_or_else(|| Error::BadPath(path.to_path_buf()))?;
+        self.conn.execute("VACUUM INTO ?1", [target])?;
         Ok(())
     }
 
@@ -770,6 +807,104 @@ pub(crate) mod tests {
         assert_eq!(get("synchronous"), "Integer(2)"); // FULL
         assert_eq!(get("auto_vacuum"), "Integer(2)"); // INCREMENTAL
         assert_eq!(get("foreign_keys"), "Integer(1)");
+    }
+
+    /// A history with `days` days of 5-minute buckets for one interface.
+    fn filled(store: &mut Store, first: i64, days: i64) {
+        let mut pending = Pending::default();
+        let slot = Slot::new("wlan0", None);
+        for b in 0..(days * 288) {
+            let ts = first + b * 300;
+            let day = format!("day-{}", b / 288);
+            pending.add(
+                ts,
+                &day,
+                &slot,
+                Counters {
+                    rx: 1000 + b as u64,
+                    tx: 10,
+                },
+            );
+        }
+        store
+            .commit(&Batch {
+                now: first,
+                pending: Some(&pending),
+                ..Default::default()
+            })
+            .expect("commit");
+    }
+
+    fn pragma(store: &Store, name: &str) -> i64 {
+        store
+            .conn()
+            .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+            .expect("pragma")
+    }
+
+    #[test]
+    fn pruning_keeps_daily_totals_and_gives_the_space_back() {
+        let folder = Folder::new();
+        let mut store = Store::open(&folder.file()).expect("open");
+        let first = 1_760_000_100; // on a 5-minute mark
+        assert_eq!(first % crate::days::BUCKET_SECONDS, 0);
+        filled(&mut store, first, 30);
+        let days_before = store.daily_rows().expect("days");
+        let pages_before = pragma(&store, "page_count");
+        let cutoff = first + 20 * 86_400;
+        let deleted = store.prune(cutoff, cutoff).expect("prune");
+        assert_eq!(deleted, 20 * 288);
+        assert_eq!(store.daily_rows().expect("days"), days_before);
+        let buckets = store.bucket_rows().expect("buckets");
+        assert_eq!(buckets.len(), 10 * 288);
+        assert!(buckets.iter().all(|b| b.ts >= cutoff));
+        assert_eq!(pragma(&store, "freelist_count"), 0);
+        assert!(pragma(&store, "page_count") < pages_before);
+        assert_eq!(store.events().expect("events")[0].kind, "prune");
+    }
+
+    #[test]
+    fn pruning_nothing_writes_no_event() {
+        let mut store = Store::open_in_memory().expect("open");
+        assert_eq!(store.prune(1_000, 1_000).expect("prune"), 0);
+        assert!(store.events().expect("events").is_empty());
+    }
+
+    #[test]
+    fn a_backup_opens_with_the_same_history() {
+        let folder = Folder::new();
+        let mut store = Store::open(&folder.file()).expect("open");
+        filled(&mut store, 1_760_000_000, 3);
+        let state = [Saved {
+            name: "wlan0".into(),
+            boot_id: "b".into(),
+            ifindex: Some(3),
+            counters: Counters { rx: 5, tx: 6 },
+            boot_ns: 7,
+        }];
+        store
+            .commit(&Batch {
+                now: 1,
+                state: &state,
+                ..Default::default()
+            })
+            .expect("commit");
+        let copy = folder.0.join("backup.sqlite3");
+        store.backup(&copy).expect("backup");
+        let restored = Store::open(&copy).expect("open the copy");
+        assert_eq!(
+            restored.daily_rows().expect("days"),
+            store.daily_rows().expect("days")
+        );
+        assert_eq!(
+            restored.bucket_rows().expect("buckets"),
+            store.bucket_rows().expect("buckets")
+        );
+        assert_eq!(restored.saved().expect("saved"), state);
+        assert!(
+            store.backup(&copy).is_err(),
+            "an existing file is not overwritten"
+        );
     }
 
     #[test]
