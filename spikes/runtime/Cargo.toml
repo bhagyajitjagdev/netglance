@@ -1,0 +1,16 @@
+[package]
+name = "spike-runtime"
+description = "Phase 0 proof (task 0.7): the recorder's runtime in one process"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gio.workspace = true
+zbus.workspace = true
+glib-unix.workspace = true
+futures-util.workspace = true
+
+[lints]
+workspace = true

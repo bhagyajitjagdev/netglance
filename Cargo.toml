@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/recorder", "crates/app"]
+# spikes/ holds Phase 0 proofs only; they are deleted when the phase ends.
+members = ["crates/core", "crates/recorder", "crates/app", "spikes/runtime"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +26,10 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 jiff = "1.1"
 # Clocks (CLOCK_BOOTTIME) and the recorder's lock file.
 rustix = { version = "1.1", features = ["time", "fs"] }
+# SIGTERM on the GLib main loop; gtk-rs keeps Unix-only calls in this crate.
+glib-unix = "0.22"
+# Iterating zbus signal streams.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.cargo]
 # Dependencies are fixed in Phase 0, ahead of their first use in Phases 1 and 2.
