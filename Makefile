@@ -41,7 +41,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate test-ns failure-drill schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
+.PHONY: build gate test-ns failure-drill dist ext-zip install-check schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -227,6 +227,37 @@ FILL_RELEASE = sed -e 's|@APP_ID@|$(RELEASE_ID)|g' -e 's|@NAME@|Netglance|g' \
 	-e 's|@BUS_NAME@|$(RELEASE_ID).Recorder|g' -e 's|@UNIT@|$(REL_UNIT)|g' \
 	-e 's|@SCHEMA_PATH@|$(RELEASE_PATH)|g' -e 's|@UUID@|$(RELEASE_UUID)|g' \
 	-e 's|@VERSION@|$(VERSION)|g'
+
+# The package's sources in target/dist/: the committed tree, and the crates
+# it builds with, vendored so a package builds offline (Copr's srpm step
+# makes the same two files). cargo vendor removes crates no longer used.
+dist:
+	install -d "$(ROOT)/target/dist"
+	cd "$(ROOT)" && git archive --format=tar.gz --prefix=netglance-$(VERSION)/ \
+		-o "target/dist/netglance-$(VERSION).tar.gz" HEAD
+	cd "$(ROOT)" && cargo vendor --locked --versioned-dirs "target/dist/vendor" >/dev/null
+	tar -C "$(ROOT)/target/dist" -cJf "$(ROOT)/target/dist/netglance-$(VERSION)-vendor.tar.xz" vendor
+	@ls -l "$(ROOT)/target/dist"/*.tar.*
+
+# The release extension packed, for a manual install or extensions.gnome.org.
+ext-zip: extension-release
+	gnome-extensions pack --force --out-dir "$(ROOT)/target/extension" "$(REL_EXT_BUILD)" \
+		--extra-source=card.js --extra-source=client.js --extra-source=indicator.js \
+		--extra-source=constants.js --extra-source=dbus.js
+	@ls -l "$(ROOT)/target/extension/$(RELEASE_UUID).shell-extension.zip"
+
+# Installs into target/destdir as a package does (PREFIX=/usr, Fedora's user
+# unit folder) and compares the files with tools/install-files.txt. The
+# folder is reused: a file left there by an older install shows up in the
+# comparison; delete the folder then.
+install-check:
+	cd "$(ROOT)" && NETGLANCE_PROFILE=release cargo build -q --release -p netglance-recorder -p netglance
+	$(MAKE) -s -C "$(ROOT)" install-data DESTDIR="$(ROOT)/target/destdir" PREFIX=/usr \
+		USERUNITDIR=/usr/lib/systemd/user
+	cd "$(ROOT)/target/destdir" && find . \( -type f -o -type l \) | sed 's|^\.||' | sort \
+		> "$(ROOT)/target/install-files.txt"
+	diff -u "$(ROOT)/tools/install-files.txt" "$(ROOT)/target/install-files.txt"
+	@echo "install-check: $$(wc -l < "$(ROOT)/target/install-files.txt") files, as expected"
 
 # Installs the daily build under PREFIX and enables and (re)starts its
 # recorder, so a new build takes over at once. GNOME Shell picks up a new or
