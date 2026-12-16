@@ -5,6 +5,7 @@
 pub mod counters;
 pub mod engine;
 pub mod interfaces;
+pub mod scope;
 
 /// The application ID this build was made with.
 pub const APP_ID: &str = env!("NETGLANCE_APP_ID");
