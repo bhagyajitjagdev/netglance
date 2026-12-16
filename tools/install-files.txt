@@ -1,6 +1,6 @@
 /usr/bin/netglance
-/usr/libexec/netglance-recorder
 /usr/lib/systemd/user/netglance-recorder.service
+/usr/libexec/netglance-recorder
 /usr/share/applications/io.github.bhagyajitjagdev.Netglance.desktop
 /usr/share/dbus-1/services/io.github.bhagyajitjagdev.Netglance.Recorder.service
 /usr/share/dbus-1/services/io.github.bhagyajitjagdev.Netglance.service

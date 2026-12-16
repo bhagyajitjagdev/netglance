@@ -60,6 +60,12 @@ fn an_unwritable_folder_reads_as_read_only() {
     });
     std::fs::create_dir_all(s.data()).expect("data");
     std::fs::set_permissions(s.data(), std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    // As root (a CI container) the folder can still be written: nothing to test.
+    if std::fs::write(s.data().join("probe"), b"").is_ok() {
+        eprintln!("skipped: this user can write into a read-only folder (root)");
+        std::fs::set_permissions(s.data(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        return;
+    }
     let health = still_working(&s);
     std::fs::set_permissions(s.data(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(health, "read-only");

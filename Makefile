@@ -267,7 +267,7 @@ install-check:
 	cd "$(ROOT)" && NETGLANCE_PROFILE=release cargo build -q --release -p netglance-recorder -p netglance
 	$(MAKE) -s -C "$(ROOT)" install-data DESTDIR="$(ROOT)/target/destdir" PREFIX=/usr \
 		USERUNITDIR=/usr/lib/systemd/user
-	cd "$(ROOT)/target/destdir" && find . \( -type f -o -type l \) | sed 's|^\.||' | sort \
+	cd "$(ROOT)/target/destdir" && find . \( -type f -o -type l \) | sed 's|^\.||' | LC_ALL=C sort \
 		> "$(ROOT)/target/install-files.txt"
 	diff -u "$(ROOT)/tools/install-files.txt" "$(ROOT)/target/install-files.txt"
 	@echo "install-check: $$(wc -l < "$(ROOT)/target/install-files.txt") files, as expected"

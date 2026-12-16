@@ -1061,11 +1061,14 @@ pub(crate) mod tests {
         let locked = folder.0.join("locked");
         std::fs::create_dir(&locked).expect("dir");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
-        let err = Store::open(&locked.join("history.sqlite3"))
-            .err()
-            .expect("refused");
+        // As root (a CI container) the folder can still be written: skip.
+        if std::fs::write(locked.join("probe"), b"").is_err() {
+            let err = Store::open(&locked.join("history.sqlite3"))
+                .err()
+                .expect("refused");
+            assert_eq!(err.health(), Health::ReadOnly, "{err}");
+        }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-        assert_eq!(err.health(), Health::ReadOnly, "{err}");
         // A file cut short.
         let cut = folder.0.join("cut.sqlite3");
         std::fs::write(&cut, b"SQLite format 3\0 and then nothing").expect("write");

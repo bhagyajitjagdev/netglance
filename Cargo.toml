@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/bhagyajitjagdev/netglance"
+# Not for crates.io: the crates are built together, by path.
+publish = false
 
 [workspace.dependencies]
 netglance-core = { path = "crates/core" }

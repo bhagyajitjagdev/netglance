@@ -24,6 +24,9 @@ ignore = []
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# The workspace's own crates depend on each other by path, with no version;
+# they are never published (publish = false).
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
