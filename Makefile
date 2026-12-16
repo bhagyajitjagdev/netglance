@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate ui-dump ext-check dev-install dev-uninstall
+.PHONY: build gate schema ui-dump ext-check dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -42,6 +42,11 @@ build:
 # Run after every task: format check, clippy with warnings as errors, tests.
 gate:
 	cd "$(ROOT)" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+
+# Regenerates the settings schema template from the key table in
+# crates/core/src/settings.rs. The gate fails while the two differ.
+schema:
+	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_schema > data/netglance.gschema.xml.in
 
 # Renders every surface with fixture data into target/ui-dump/, inside a
 # private headless compositor (nothing appears on the desktop).
