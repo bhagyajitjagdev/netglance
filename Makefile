@@ -179,6 +179,9 @@ LIBEXECDIR   := $(PREFIX)/libexec
 DATADIR      := $(PREFIX)/share
 USERUNITDIR  ?= $(DATADIR)/systemd/user
 REL_RECORDER := $(LIBEXECDIR)/netglance-recorder
+REL_APP      := $(BINDIR)/netglance
+REL_DESKTOP  := $(DATADIR)/applications/$(RELEASE_ID).desktop
+REL_APP_SERVICE := $(DATADIR)/dbus-1/services/$(RELEASE_ID).service
 REL_UNIT     := netglance-recorder.service
 REL_UNIT_FILE   := $(USERUNITDIR)/$(REL_UNIT)
 REL_BUS_SERVICE := $(DATADIR)/dbus-1/services/$(RELEASE_ID).Recorder.service
@@ -197,7 +200,7 @@ FILL_RELEASE = sed -e 's|@APP_ID@|$(RELEASE_ID)|g' -e 's|@NAME@|Netglance|g' \
 # recorder, so a new build takes over at once. GNOME Shell picks up a new or
 # changed extension only after the next log out and in.
 install:
-	cd "$(ROOT)" && NETGLANCE_PROFILE=release cargo build --release -p netglance-recorder
+	cd "$(ROOT)" && NETGLANCE_PROFILE=release cargo build --release -p netglance-recorder -p netglance
 	$(MAKE) -C "$(ROOT)" install-data
 	glib-compile-schemas --strict "$(REL_SCHEMA_DIR)"
 	systemd-analyze --user verify "$(REL_UNIT_FILE)"
@@ -213,19 +216,25 @@ install:
 # packages use it too.
 install-data: extension-release
 	install -Dm755 "$(ROOT)/target/release/netglance-recorder" "$(D)$(REL_RECORDER)"
-	install -d "$(dir $(D)$(REL_UNIT_FILE))" "$(dir $(D)$(REL_BUS_SERVICE))" "$(D)$(REL_SCHEMA_DIR)"
+	install -Dm755 "$(ROOT)/target/release/netglance" "$(D)$(REL_APP)"
+	install -d "$(dir $(D)$(REL_UNIT_FILE))" "$(dir $(D)$(REL_BUS_SERVICE))" "$(D)$(REL_SCHEMA_DIR)" \
+		"$(dir $(D)$(REL_DESKTOP))"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance.desktop.in" > "$(D)$(REL_DESKTOP)"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance.dbus-service.in" > "$(D)$(REL_APP_SERVICE)"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance-recorder.service.in" > "$(D)$(REL_UNIT_FILE)"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance-recorder.dbus-service.in" > "$(D)$(REL_BUS_SERVICE)"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance.gschema.xml.in" > "$(D)$(REL_SCHEMA)"
 	rm -rf "$(D)$(REL_EXT)" && install -d "$(D)$(REL_EXT)"
 	install -m 644 "$(REL_EXT_BUILD)"/* "$(D)$(REL_EXT)/"
 	glib-compile-schemas --strict --dry-run "$(D)$(REL_SCHEMA_DIR)"
+	desktop-file-validate "$(D)$(REL_DESKTOP)"
 
 # Removes everything install created. The history in ~/.local/share/netglance/
 # is kept.
 uninstall:
 	-systemctl --user disable --now "$(REL_UNIT)" 2>/dev/null
-	rm -f "$(REL_RECORDER)" "$(REL_UNIT_FILE)" "$(REL_BUS_SERVICE)" "$(REL_SCHEMA)"
+	rm -f "$(REL_RECORDER)" "$(REL_UNIT_FILE)" "$(REL_BUS_SERVICE)" "$(REL_SCHEMA)" \
+		"$(REL_APP)" "$(REL_DESKTOP)" "$(REL_APP_SERVICE)"
 	rm -rf "$(REL_EXT)"
 	@if [ -d "$(REL_SCHEMA_DIR)" ]; then \
 	  if ls "$(REL_SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \
