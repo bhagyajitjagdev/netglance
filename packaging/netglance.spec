@@ -10,7 +10,7 @@
 %global debug_package %{nil}
 
 Name:           netglance
-Version:        0.1.0
+Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Network speed in the GNOME top bar, with a usage history
 
@@ -120,6 +120,7 @@ cargo test --offline --locked --workspace --lib --bins
 %{_datadir}/gnome-shell/extensions/%{ext_uuid}/
 
 %changelog
-* Wed Dec 16 2026 Bhagyajit Jagdev - 0.1.0-1
-- First release: speeds in the top bar, a card with the last seven days, a
-  history window, preferences and export.
+* Wed Dec 16 2026 Bhagyajit Jagdev - 1.0.0-1
+- First release: speeds in the GNOME top bar, a card with today and the
+  last seven days, a history window by day, week, month and year,
+  preferences and export.

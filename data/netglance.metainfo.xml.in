@@ -63,9 +63,17 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.1.0" date="2026-12-16">
+    <release version="1.0.0" date="2026-12-16">
       <description>
         <p>The first release.</p>
+        <ul>
+          <li>Download and upload speed in the GNOME top bar, updated every second</li>
+          <li>A card on hover or click with today's usage and the last seven days</li>
+          <li>A history window by day, week, month and year, for all networks or one device, including devices that are unplugged</li>
+          <li>Wi-Fi, Ethernet and USB tethering added up; VPNs and virtual machine interfaces left out, so nothing is counted twice</li>
+          <li>Preferences for units, what the bar shows and how long detail is kept, and export as CSV or JSON</li>
+          <li>A background recorder that keeps counting while you are logged in, and never connects to the internet</li>
+        </ul>
       </description>
     </release>
   </releases>
