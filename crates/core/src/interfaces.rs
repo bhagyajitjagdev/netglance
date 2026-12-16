@@ -1,0 +1,297 @@
+//! What kind each network interface is, read from a sysfs tree.
+//!
+//! The tree's root is passed in (`/` on a real system), so tests use folder
+//! trees made for the purpose. An interface is physical when the kernel
+//! links it to a device and it is not loopback; that is the rule for
+//! "All networks", because every byte entering or leaving the machine
+//! crosses a physical interface exactly once. Evidence: network 2.4, 2.5.
+
+use std::fs;
+use std::path::Path;
+
+/// The kind of an interface, decided from what the kernel says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Loopback,
+    /// Wired, including Ethernet over USB (phone tethering, docks).
+    Ethernet,
+    Wifi,
+    MobileBroadband,
+    Bluetooth,
+    /// tun or tap: most VPN clients, and virtual machine taps.
+    Tunnel,
+    WireGuard,
+    Ppp,
+    Bridge,
+    Bond,
+    Vlan,
+    /// Anything else with no device behind it: veth, dummy, vxlan and the like.
+    Virtual,
+}
+
+/// What Netglance does with an interface of a given kind and origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Recorded, and counted in "All networks".
+    Counted,
+    /// Recorded and listed, but not counted in "All": its traffic already
+    /// crosses a physical interface (VPN tunnels).
+    Separate,
+    /// Neither recorded nor listed: loopback, and interfaces that come and go
+    /// with containers and virtual machines.
+    Ignored,
+}
+
+/// One interface, as found in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    pub name: String,
+    pub kind: Kind,
+    /// The kernel links it to a device.
+    pub physical: bool,
+    /// That device sits on USB.
+    pub usb: bool,
+    pub ifindex: Option<u32>,
+}
+
+impl Interface {
+    pub fn role(&self) -> Role {
+        match self.kind {
+            Kind::Loopback => Role::Ignored,
+            _ if self.physical => Role::Counted,
+            Kind::Tunnel | Kind::WireGuard | Kind::Ppp => Role::Separate,
+            _ => Role::Ignored,
+        }
+    }
+}
+
+/// `ARPHRD_LOOPBACK` and `ARPHRD_PPP` from the kernel's `if_arp.h`.
+const TYPE_LOOPBACK: u32 = 772;
+const TYPE_PPP: u32 = 512;
+
+/// Every interface under `ROOT/sys/class/net`, sorted by name. Entries that
+/// are not folders (such as `bonding_masters`) are skipped, and so is
+/// anything that cannot be read.
+pub fn read_all(root: &Path) -> Vec<Interface> {
+    let base = root.join("sys/class/net");
+    let Ok(entries) = fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut found: Vec<Interface> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter_map(|name| read_one(root, &name))
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+/// One interface by name, or `None` when it is not there.
+pub fn read_one(root: &Path, name: &str) -> Option<Interface> {
+    let dir = root.join("sys/class/net").join(name);
+    if !dir.is_dir() {
+        return None;
+    }
+    let text = |file: &str| fs::read_to_string(dir.join(file)).ok();
+    let uevent = text("uevent").unwrap_or_default();
+    let devtype = uevent
+        .lines()
+        .find_map(|l| l.strip_prefix("DEVTYPE="))
+        .map(str::trim)
+        .unwrap_or("");
+    let arp_type = text("type").and_then(|t| t.trim().parse::<u32>().ok());
+    let ifindex = text("ifindex").and_then(|t| t.trim().parse::<u32>().ok());
+    // The `device` entry is a link in real sysfs; its presence is what counts.
+    let physical = fs::symlink_metadata(dir.join("device")).is_ok();
+    let usb = physical
+        && fs::read_link(dir.join("device/subsystem"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n == "usb"))
+            .unwrap_or(false);
+    let has = |entry: &str| fs::symlink_metadata(dir.join(entry)).is_ok();
+
+    let kind = if arp_type == Some(TYPE_LOOPBACK) || name == "lo" {
+        Kind::Loopback
+    } else if devtype == "wlan" || has("phy80211") || has("wireless") {
+        Kind::Wifi
+    } else if devtype == "wwan" {
+        Kind::MobileBroadband
+    } else if devtype == "bluetooth" {
+        Kind::Bluetooth
+    } else if devtype == "bridge" || has("bridge") {
+        Kind::Bridge
+    } else if devtype == "bond" || has("bonding") {
+        Kind::Bond
+    } else if devtype == "vlan" {
+        Kind::Vlan
+    } else if devtype == "wireguard" {
+        Kind::WireGuard
+    } else if has("tun_flags") {
+        Kind::Tunnel
+    } else if arp_type == Some(TYPE_PPP) {
+        Kind::Ppp
+    } else if physical {
+        Kind::Ethernet
+    } else {
+        Kind::Virtual
+    };
+    Some(Interface {
+        name: name.to_owned(),
+        kind,
+        physical,
+        usb,
+        ifindex,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A throwaway sysfs-shaped tree, removed when dropped.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "netglance-sysfs-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(dir.join("sys/class/net")).expect("tree");
+            fs::create_dir_all(dir.join("sys/bus/usb")).expect("tree");
+            fs::create_dir_all(dir.join("sys/bus/pci")).expect("tree");
+            Tree(dir)
+        }
+
+        /// Adds an interface. `bus` gives it a device on that bus.
+        fn iface(
+            &self,
+            name: &str,
+            arp_type: u32,
+            devtype: &str,
+            bus: Option<&str>,
+            extras: &[&str],
+        ) -> &Self {
+            let dir = self.0.join("sys/class/net").join(name);
+            fs::create_dir_all(&dir).expect("iface");
+            fs::write(dir.join("type"), format!("{arp_type}\n")).expect("type");
+            fs::write(dir.join("ifindex"), "7\n").expect("ifindex");
+            let mut uevent = format!("INTERFACE={name}\nIFINDEX=7\n");
+            if !devtype.is_empty() {
+                uevent.push_str(&format!("DEVTYPE={devtype}\n"));
+            }
+            fs::write(dir.join("uevent"), uevent).expect("uevent");
+            if let Some(bus) = bus {
+                let device = self.0.join("devices").join(name);
+                fs::create_dir_all(&device).expect("device");
+                symlink(self.0.join("sys/bus").join(bus), device.join("subsystem")).expect("link");
+                symlink(&device, dir.join("device")).expect("link");
+            }
+            for extra in extras {
+                if extra.ends_with('/') {
+                    fs::create_dir_all(dir.join(extra)).expect("extra dir");
+                } else {
+                    fs::write(dir.join(extra), "0\n").expect("extra file");
+                }
+            }
+            self
+        }
+
+        fn kind(&self, name: &str) -> (Kind, bool, bool, Role) {
+            let i = read_one(&self.0, name).expect("found");
+            (i.kind, i.physical, i.usb, i.role())
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn each_kind_comes_out_as_the_table_says() {
+        let t = Tree::new();
+        t.iface("enp7s0f1", 1, "", Some("pci"), &[])
+            .iface(
+                "wlp0s20f3",
+                1,
+                "wlan",
+                Some("pci"),
+                &["phy80211/", "wireless/"],
+            )
+            .iface("enx001122334455", 1, "", Some("usb"), &[])
+            .iface("docker0", 1, "bridge", None, &["bridge/"])
+            .iface("veth1a2b3c", 1, "", None, &[])
+            .iface("tun0", 65534, "", None, &["tun_flags"])
+            .iface("wg0", 65534, "wireguard", None, &[])
+            .iface("bond0", 1, "bond", None, &["bonding/"])
+            .iface("enp7s0f1.10", 1, "vlan", None, &[])
+            .iface("dummy0", 1, "", None, &[])
+            .iface("lo", 772, "", None, &[]);
+        use Kind::*;
+        use Role::*;
+        assert_eq!(t.kind("enp7s0f1"), (Ethernet, true, false, Counted));
+        assert_eq!(t.kind("wlp0s20f3"), (Wifi, true, false, Counted));
+        assert_eq!(t.kind("enx001122334455"), (Ethernet, true, true, Counted));
+        assert_eq!(t.kind("docker0"), (Bridge, false, false, Ignored));
+        assert_eq!(t.kind("veth1a2b3c"), (Virtual, false, false, Ignored));
+        assert_eq!(t.kind("tun0"), (Tunnel, false, false, Separate));
+        assert_eq!(t.kind("wg0"), (WireGuard, false, false, Separate));
+        assert_eq!(t.kind("bond0"), (Bond, false, false, Ignored));
+        assert_eq!(t.kind("enp7s0f1.10"), (Vlan, false, false, Ignored));
+        assert_eq!(t.kind("dummy0"), (Virtual, false, false, Ignored));
+        assert_eq!(t.kind("lo"), (Loopback, false, false, Ignored));
+    }
+
+    #[test]
+    fn a_plain_file_among_the_interfaces_is_ignored() {
+        let t = Tree::new();
+        t.iface("eth0", 1, "", Some("pci"), &[]);
+        fs::write(t.0.join("sys/class/net/bonding_masters"), "\n").expect("file");
+        let all = read_all(&t.0);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "eth0");
+        assert_eq!(all[0].ifindex, Some(7));
+    }
+
+    #[test]
+    fn interfaces_come_back_sorted_by_name() {
+        let t = Tree::new();
+        t.iface("wlan0", 1, "wlan", Some("pci"), &[])
+            .iface("eth0", 1, "", Some("pci"), &[])
+            .iface("lo", 772, "", None, &[]);
+        let names: Vec<_> = read_all(&t.0).into_iter().map(|i| i.name).collect();
+        assert_eq!(names, ["eth0", "lo", "wlan0"]);
+    }
+
+    #[test]
+    fn a_missing_tree_or_interface_gives_nothing() {
+        let t = Tree::new();
+        assert!(read_all(&t.0.join("nowhere")).is_empty());
+        assert!(read_one(&t.0, "eth9").is_none());
+    }
+
+    #[test]
+    fn a_ppp_link_without_a_device_is_kept_apart() {
+        let t = Tree::new();
+        t.iface("ppp0", 512, "", None, &[]);
+        assert_eq!(t.kind("ppp0"), (Kind::Ppp, false, false, Role::Separate));
+    }
+
+    #[test]
+    fn unreadable_details_do_not_stop_the_classification() {
+        let t = Tree::new();
+        let dir = t.0.join("sys/class/net/odd0");
+        fs::create_dir_all(&dir).expect("dir");
+        let found = read_one(&t.0, "odd0").expect("found");
+        assert_eq!(found.kind, Kind::Virtual);
+        assert_eq!(found.ifindex, None);
+    }
+}
