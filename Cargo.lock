@@ -881,7 +881,6 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "netglance-core",
- "zbus",
 ]
 
 [[package]]

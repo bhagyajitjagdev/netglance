@@ -31,9 +31,8 @@ glib-unix = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.cargo]
-# Dependencies are fixed in Phase 0, ahead of their first use in Phases 1 and 2.
-# Set this to "deny" when Phase 2 ends, so a dependency nothing uses fails the gate.
-unused_dependencies = "allow"
+# A dependency nothing uses fails the gate. A crate adds one with its first use.
+unused_dependencies = "deny"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
