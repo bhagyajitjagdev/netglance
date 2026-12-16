@@ -1,0 +1,8 @@
+{
+  "uuid": "@UUID@",
+  "name": "@NAME@",
+  "description": "Shows network speed in the top bar, with the last seven days' usage in a card. Needs the Netglance recorder, which it talks to over D-Bus.",
+  "shell-version": ["50", "51"],
+  "url": "https://github.com/bhagyajitjagdev/netglance",
+  "version-name": "@VERSION@"
+}

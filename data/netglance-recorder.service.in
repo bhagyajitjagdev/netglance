@@ -1,0 +1,14 @@
+[Unit]
+Description=@NAME@ usage recorder
+Documentation=https://github.com/bhagyajitjagdev/netglance
+
+[Service]
+Type=dbus
+BusName=@BUS_NAME@
+ExecStart=@RECORDER@
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -2,8 +2,39 @@
 # so the Makefile keeps working after the project folder moves.
 
 ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+DATA_HOME ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)
+VERSION := $(shell sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$(ROOT)/Cargo.toml")
 
-.PHONY: build gate
+# The development build: Devel IDs everywhere, binaries run from target/debug,
+# so it can sit beside the installed daily build without touching it.
+DEVEL_ID       := io.github.bhagyajitjagdev.Netglance.Devel
+DEVEL_NAME     := Netglance (Development)
+DEVEL_PATH     := /io/github/bhagyajitjagdev/Netglance/Devel/
+DEVEL_BIN      := $(ROOT)/target/debug/netglance
+DEVEL_RECORDER := $(ROOT)/target/debug/netglance-recorder
+DEVEL_UNIT     := netglance-recorder-devel.service
+DEVEL_UUID     := netglance-devel@bhagyajitjagdev.github.io
+
+DEVEL_DESKTOP     := $(DATA_HOME)/applications/$(DEVEL_ID).desktop
+DEVEL_BUS_SERVICE := $(DATA_HOME)/dbus-1/services/$(DEVEL_ID).Recorder.service
+DEVEL_SCHEMA      := $(DATA_HOME)/glib-2.0/schemas/$(DEVEL_ID).gschema.xml
+DEVEL_UNIT_FILE   := $(DATA_HOME)/systemd/user/$(DEVEL_UNIT)
+DEVEL_EXT         := $(DATA_HOME)/gnome-shell/extensions/$(DEVEL_UUID)
+SCHEMA_DIR        := $(DATA_HOME)/glib-2.0/schemas
+
+# Fill a template with the development build's names.
+FILL_DEVEL = sed -e 's|@APP_ID@|$(DEVEL_ID)|g' -e 's|@NAME@|$(DEVEL_NAME)|g' \
+	-e 's|@BINARY@|$(DEVEL_BIN)|g' -e 's|@RECORDER@|$(DEVEL_RECORDER)|g' \
+	-e 's|@BUS_NAME@|$(DEVEL_ID).Recorder|g' -e 's|@UNIT@|$(DEVEL_UNIT)|g' \
+	-e 's|@SCHEMA_PATH@|$(DEVEL_PATH)|g' -e 's|@UUID@|$(DEVEL_UUID)|g' \
+	-e 's|@VERSION@|$(VERSION)|g'
+
+# The session bus and the user's systemd only notice new files after a reload.
+RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+	--method org.freedesktop.DBus.ReloadConfig >/dev/null
+RELOAD_SYSTEMD = systemctl --user daemon-reload
+
+.PHONY: build gate dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -11,3 +42,41 @@ build:
 # Run after every task: format check, clippy with warnings as errors, tests.
 gate:
 	cd "$(ROOT)" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+
+# Installs the development build's desktop file, settings schema, recorder
+# unit (not enabled) with its D-Bus activation file, and the Shell extension,
+# all under ~/.local/share and pointing at target/debug. GNOME Shell sees a
+# newly installed extension only after the next log out and in.
+dev-install: build
+	install -d "$(dir $(DEVEL_DESKTOP))" "$(dir $(DEVEL_BUS_SERVICE))" "$(SCHEMA_DIR)" \
+		"$(dir $(DEVEL_UNIT_FILE))" "$(DEVEL_EXT)"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.desktop.in" > "$(DEVEL_DESKTOP)"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(DEVEL_SCHEMA)"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.service.in" > "$(DEVEL_UNIT_FILE)"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.dbus-service.in" > "$(DEVEL_BUS_SERVICE)"
+	$(FILL_DEVEL) "$(ROOT)/extension/metadata.json.in" > "$(DEVEL_EXT)/metadata.json"
+	install -m 644 "$(ROOT)"/extension/*.js "$(DEVEL_EXT)/"
+	desktop-file-validate "$(DEVEL_DESKTOP)"
+	glib-compile-schemas --strict --dry-run "$(SCHEMA_DIR)"
+	glib-compile-schemas --strict "$(SCHEMA_DIR)"
+	systemd-analyze --user verify "$(DEVEL_UNIT_FILE)"
+	@$(RELOAD_SYSTEMD)
+	@$(RELOAD_BUS)
+
+# Removes exactly the files dev-install created. The compiled schema cache is
+# rebuilt, or removed when no other schema is left; folders are removed only
+# when they are left empty.
+dev-uninstall:
+	-@systemctl --user stop "$(DEVEL_UNIT)" 2>/dev/null
+	rm -f "$(DEVEL_DESKTOP)" "$(DEVEL_SCHEMA)" "$(DEVEL_UNIT_FILE)" "$(DEVEL_BUS_SERVICE)"
+	rm -rf "$(DEVEL_EXT)"
+	@if [ -d "$(SCHEMA_DIR)" ]; then \
+	  if ls "$(SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \
+	    glib-compile-schemas "$(SCHEMA_DIR)"; \
+	  else \
+	    rm -f "$(SCHEMA_DIR)/gschemas.compiled"; \
+	  fi; \
+	fi
+	-@rmdir "$(DATA_HOME)/systemd/user" "$(DATA_HOME)/systemd" 2>/dev/null
+	@$(RELOAD_SYSTEMD)
+	@$(RELOAD_BUS)

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Placeholder until task 1.10, which generates this file from the key
+     table in crates/core with `make schema`. Do not add keys by hand. -->
+<schemalist>
+  <schema id="@APP_ID@" path="@SCHEMA_PATH@">
+    <key name="show" type="s">
+      <choices>
+        <choice value="both"/>
+        <choice value="down"/>
+        <choice value="up"/>
+      </choices>
+      <default>'both'</default>
+      <summary>Speeds shown in the top bar</summary>
+      <description>Download and upload, download only, or upload only.</description>
+    </key>
+  </schema>
+</schemalist>
