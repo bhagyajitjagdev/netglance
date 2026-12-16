@@ -358,5 +358,9 @@ pub fn shutdown(app: &AppRef) -> bool {
     let a = app.borrow();
     let mut state = bus::lock(&a.shared);
     state.service.wake();
-    state.service.commit()
+    let saved = state.service.commit();
+    // The store outlives `main` (the bus holds it), so SQLite's own
+    // checkpoint at close never comes.
+    state.service.checkpoint();
+    saved
 }

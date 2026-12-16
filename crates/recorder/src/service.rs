@@ -716,6 +716,15 @@ impl Service {
 
     /// Writes everything held in memory. On failure it is all kept, to try
     /// again at the next commit.
+    /// Empties the history's write-ahead log into the file, on the way out.
+    pub fn checkpoint(&self) {
+        if self.persistent
+            && let Err(e) = self.store.checkpoint()
+        {
+            crate::log::warning(&format!("cannot fold the log into the history: {e}"));
+        }
+    }
+
     pub fn commit(&mut self) -> bool {
         if !self.persistent {
             match self.reopen.as_deref().map(Store::open) {

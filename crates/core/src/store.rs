@@ -502,6 +502,16 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Copies the write-ahead log into the history file and empties it.
+    /// SQLite does this itself when its last connection closes; the
+    /// recorder calls it on the way out, where the connection may outlive
+    /// `main` (the bus still holds the store).
+    pub fn checkpoint(&self) -> Result<(), Error> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     /// Writes a consistent copy to `path`, which must not exist yet. Unlike
     /// copying the file, this includes commits still in the write-ahead log.
     pub fn backup(&self, path: &Path) -> Result<(), Error> {
@@ -1163,5 +1173,43 @@ pub(crate) mod tests {
             })
             .expect("commit");
         assert_eq!(store.events().expect("events"), events);
+    }
+
+    #[test]
+    fn a_checkpoint_empties_the_log_into_the_file() {
+        let folder = Folder::new();
+        let wal = folder.0.join("history.sqlite3-wal");
+        let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let mut pending = Pending::default();
+        let wifi = Slot::new("wlan0", None);
+        pending.add(
+            1_797_000_000,
+            "2026-12-16",
+            &wifi,
+            Counters { rx: 5000, tx: 300 },
+        );
+        let ifaces = [IfaceInfo {
+            name: "wlan0".into(),
+            kind: Kind::Wifi,
+            usb: false,
+        }];
+        let mut store = Store::open(&folder.file()).expect("open");
+        store
+            .commit(&Batch {
+                now: 1_797_000_100,
+                pending: Some(&pending),
+                state: &[],
+                ifaces: &ifaces,
+                networks: &[],
+                events: &[],
+            })
+            .expect("commit");
+        assert!(size(&wal) > 0, "the commit went to the log");
+        store.checkpoint().expect("checkpoint");
+        assert_eq!(size(&wal), 0, "the log is empty");
+        assert!(size(&folder.file()) > 4096, "the file holds the history");
+        // Left open, as the recorder leaves it: a reader sees everything.
+        let other = Store::open(&folder.file()).expect("second");
+        assert_eq!(sum_days(&other), Counters { rx: 5000, tx: 300 });
     }
 }

@@ -168,7 +168,14 @@ fn it_writes_before_sleep_and_shows_no_spike_after() {
         let (exit, _) = running.stop();
         assert!(exit.success());
     });
-    // After SIGTERM every byte, the burst included, is in the history.
+    // After SIGTERM the log is folded into the file, and every byte, the
+    // burst included, is in the history.
+    let wal = s.data().join("history.sqlite3-wal");
+    assert_eq!(
+        std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0),
+        0,
+        "the log is empty"
+    );
     assert_eq!(
         totals(&s.history()),
         Counters {
