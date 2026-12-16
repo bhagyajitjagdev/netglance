@@ -20,7 +20,7 @@
     <method name="Attach"/>
     <method name="Detach"/>
     <method name="ListSources">
-      <arg name="sources" type="a(sss)" direction="out"/>
+      <arg name="sources" type="a(ssss)" direction="out"/>
     </method>
     <method name="SetSource">
       <arg name="id" type="s" direction="in"/>

@@ -240,6 +240,14 @@ impl Live {
         &self.scope
     }
 
+    pub fn display(&self) -> Display {
+        self.display
+    }
+
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
+    }
+
     /// The live buffer for the bar's scope.
     pub fn recent(&self, seconds: u32) -> Vec<(u64, u64, u64)> {
         self.recent.points(seconds, &self.scope, &self.all)

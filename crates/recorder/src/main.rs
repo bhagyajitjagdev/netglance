@@ -6,20 +6,21 @@
 //! samples and prints each as a JSON line. Both honour the test hooks
 //! `NETGLANCE_FAKE_ROOT` and `NETGLANCE_TRACE`.
 
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gio::glib;
 use jiff::tz::TimeZone;
+use netglance_core::contract;
 use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
 use netglance_core::json::{number, optional, quote};
 use netglance_core::scope::Membership;
 use netglance_core::store::Store;
+use zbus::object_server::SignalEmitter;
 
+use netglance_recorder::bus::{self, Panel};
 use netglance_recorder::live::{Live, Outcome};
 use netglance_recorder::log;
 use netglance_recorder::saving::{self, Lock, LockError};
@@ -186,9 +187,9 @@ fn sample(n: u32) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The recorder proper: takes the lock, opens the history, then samples on
-/// a timer and commits every interval until SIGTERM or SIGINT, when it
-/// commits once more. The bus is added by task 2.4.
+/// The recorder proper: takes the lock, opens the history, serves the bus,
+/// then samples on a timer, sends a Tick and commits every interval until
+/// SIGTERM or SIGINT, when it commits once more.
 fn run() -> ExitCode {
     let Some(data) = saving::data_dir() else {
         return fail(
@@ -220,7 +221,49 @@ fn run() -> ExitCode {
         Ok(service) => service,
         Err(e) => return fail(&format!("cannot read {}", path.display()), &e),
     };
-    let recorded = service
+    let shared = bus::shared(service);
+    let context = glib::MainContext::default();
+    // The bus name is requested without queueing: if another recorder has
+    // it, this copy is the second one.
+    let conn = context.block_on(async {
+        zbus::connection::Builder::session()?
+            .name(contract::BUS_NAME)?
+            .serve_at(
+                contract::object_path(),
+                Panel {
+                    shared: shared.clone(),
+                },
+            )?
+            .build()
+            .await
+    });
+    let conn = match conn {
+        Ok(conn) => Some(conn),
+        Err(zbus::Error::NameTaken) => {
+            log::warning(&format!(
+                "another recorder already owns {}; this copy exits",
+                contract::BUS_NAME
+            ));
+            return ExitCode::from(saving::ALREADY_RUNNING);
+        }
+        Err(e) => {
+            log::error(&format!(
+                "cannot serve on the session bus, recording without it: {e}"
+            ));
+            None
+        }
+    };
+    let emitter = conn.as_ref().and_then(|c| {
+        SignalEmitter::new(c, contract::object_path())
+            .ok()
+            .map(SignalEmitter::into_owned)
+    });
+    if let Some(conn) = &conn {
+        glib::spawn_future_local(bus::forget_vanished(conn.clone(), shared.clone()));
+    }
+
+    let recorded = bus::lock(&shared)
+        .service
         .source()
         .known()
         .iter()
@@ -231,17 +274,32 @@ fn run() -> ExitCode {
         netglance_core::VERSION,
         path.display()
     ));
-    let service = Rc::new(RefCell::new(service));
-
-    let main_loop = glib::MainLoop::new(None, false);
+    let main_loop = glib::MainLoop::new(Some(&context), false);
     // GLib sets each next wake-up from the moment the last one ran, so a
     // late tick is followed by a full interval, never by a burst to catch up;
     // the engine measures the time that really passed.
     let interval = Duration::from_millis(1000);
     let _timer = glib::timeout_add_local(interval, {
-        let service = service.clone();
+        let shared = shared.clone();
         move || {
-            service.borrow_mut().wake();
+            let bar = bus::lock(&shared).service.wake().and_then(|o| o.bar);
+            if let (Some(bar), Some(emitter)) = (bar, emitter.clone()) {
+                glib::spawn_future_local(async move {
+                    let sent = Panel::tick(
+                        &emitter,
+                        bar.rx_bps,
+                        bar.tx_bps,
+                        &bar.rx_number,
+                        &bar.rx_unit,
+                        &bar.tx_number,
+                        &bar.tx_unit,
+                    )
+                    .await;
+                    if let Err(e) = sent {
+                        log::warning(&format!("cannot send a Tick: {e}"));
+                    }
+                });
+            }
             glib::ControlFlow::Continue
         }
     });
@@ -255,8 +313,9 @@ fn run() -> ExitCode {
     main_loop.run();
 
     // A last sample, so the bytes since the last tick are saved too.
-    service.borrow_mut().wake();
-    let saved = service.borrow_mut().commit();
+    let mut state = bus::lock(&shared);
+    state.service.wake();
+    let saved = state.service.commit();
     log::info(if saved {
         "stopped; everything counted is saved"
     } else {

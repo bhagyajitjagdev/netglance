@@ -6,8 +6,10 @@
 //!   minutes of speeds, and the top bar's text.
 //! - `service`: the running recorder without its main loop: samples and commits.
 //! - `saving`: where the history lives, and the one-writer lock.
+//! - `bus`: the D-Bus interfaces.
 //! - `log`: messages for the journal.
 
+pub mod bus;
 pub mod live;
 pub mod log;
 pub mod saving;

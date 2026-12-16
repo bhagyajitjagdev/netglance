@@ -84,7 +84,7 @@ pub struct Known {
 }
 
 /// Where samples come from: the kernel, or a trace.
-pub trait Source {
+pub trait Source: Send {
     fn sample(&mut self) -> io::Result<Sample>;
     /// Every interface known at the last refresh, sorted by name.
     fn known(&self) -> Vec<&Known>;

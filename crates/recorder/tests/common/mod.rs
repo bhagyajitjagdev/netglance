@@ -1,0 +1,242 @@
+//! What the integration tests share: a scratch folder with a made-up `/proc`
+//! and `/sys`, traces, a private session bus, and the real binary started
+//! against them. Nothing here touches the real bus, `/proc`, `/sys` or the
+//! owner's history.
+
+#![allow(dead_code)]
+
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use netglance_core::counters::Counters;
+use netglance_core::store::Store;
+
+pub const RECORDER: &str = env!("CARGO_BIN_EXE_netglance-recorder");
+
+/// A scratch folder: `root/` is a fake root with one Ethernet card, eth0.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("netglance-it-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in [
+            "root/proc/net",
+            "root/proc/sys/kernel/random",
+            "root/sys/bus/pci",
+            "root/devices/eth0",
+        ] {
+            std::fs::create_dir_all(dir.join(sub)).expect("tree");
+        }
+        let net = dir.join("root/sys/class/net/eth0");
+        std::fs::create_dir_all(&net).expect("iface");
+        for (file, text) in [
+            ("type", "1\n"),
+            ("ifindex", "2\n"),
+            ("uevent", "INTERFACE=eth0\n"),
+            ("speed", "1000\n"),
+        ] {
+            std::fs::write(net.join(file), text).expect("sysfs");
+        }
+        symlink(
+            dir.join("root/sys/bus/pci"),
+            dir.join("root/devices/eth0/subsystem"),
+        )
+        .expect("link");
+        symlink(dir.join("root/devices/eth0"), net.join("device")).expect("link");
+        std::fs::write(dir.join("root/proc/sys/kernel/random/boot_id"), "it-boot\n")
+            .expect("boot id");
+        let scratch = Scratch(dir);
+        scratch.counters(Counters::default());
+        scratch
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.0.join("root")
+    }
+
+    /// A data folder that does not exist yet.
+    pub fn data(&self) -> PathBuf {
+        self.0.join("not/there/yet")
+    }
+
+    pub fn history(&self) -> PathBuf {
+        self.data().join("history.sqlite3")
+    }
+
+    /// Writes eth0's counters into the fake `/proc/net/dev`.
+    pub fn counters(&self, c: Counters) {
+        let text = format!(
+            "Inter-|   Receive |  Transmit\n face |bytes packets|bytes packets\n  eth0: {} 1 0 0 0 0 0 0 {} 1 0 0 0 0 0 0\n",
+            c.rx, c.tx
+        );
+        std::fs::write(self.0.join("root/proc/net/dev"), text).expect("net dev");
+    }
+
+    /// Writes a trace and returns its path.
+    pub fn trace(&self, text: &str) -> PathBuf {
+        let path = self.0.join("trace.txt");
+        std::fs::write(&path, text).expect("trace");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A private session bus: dbus-broker with no service folders, as
+/// `tools/headless.sh` starts it, so nothing is ever activated.
+pub struct PrivateBus {
+    dir: PathBuf,
+    child: Child,
+    pub address: String,
+}
+
+impl PrivateBus {
+    pub fn start(scratch: &Scratch) -> Self {
+        let dir = scratch.0.join("bus");
+        std::fs::create_dir_all(&dir).expect("bus dir");
+        std::fs::write(
+            dir.join("bus.conf"),
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+    <deny send_destination="org.freedesktop.DBus" send_interface="org.freedesktop.DBus"
+          send_member="UpdateActivationEnvironment"/>
+  </policy>
+</busconfig>
+"#,
+        )
+        .expect("bus.conf");
+        let socket = dir.join("bus.sock");
+        let child = Command::new("systemd-socket-activate")
+            .args(["-E", "XDG_RUNTIME_DIR", "-l"])
+            .arg(&socket)
+            .args(["dbus-broker-launch", "--scope", "user", "--config-file"])
+            .arg(dir.join("bus.conf"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the private bus");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "the private bus did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let address = format!("unix:path={}", socket.display());
+        Self {
+            dir,
+            child,
+            address,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A running recorder, killed if a test fails half-way.
+pub struct Running {
+    pub child: Child,
+    pub lines: mpsc::Receiver<String>,
+}
+
+impl Running {
+    /// Lines written so far.
+    pub fn said(&self) -> Vec<String> {
+        self.lines.try_iter().collect()
+    }
+
+    /// SIGTERM, then the exit status.
+    pub fn stop(mut self) -> (std::process::ExitStatus, Vec<String>) {
+        let status = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .expect("kill");
+        assert!(status.success());
+        let exit = self.child.wait().expect("wait");
+        let said = self.said();
+        (exit, said)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The recorder's command with every hook pointed at the scratch folder.
+/// `bus` is the private bus, or `None` for no bus at all.
+pub fn command(s: &Scratch, bus: Option<&PrivateBus>) -> Command {
+    let mut cmd = Command::new(RECORDER);
+    cmd.env("NETGLANCE_FAKE_ROOT", s.root())
+        .env("NETGLANCE_DATA_DIR", s.data())
+        .env("TZ", "UTC")
+        .env_remove("NETGLANCE_TRACE")
+        .env_remove("JOURNAL_STREAM")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            bus.map_or("unix:path=/nonexistent".to_owned(), |b| b.address.clone()),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+/// Starts the command and waits for its "started" line.
+pub fn start(mut cmd: Command) -> Running {
+    let mut child = cmd.spawn().expect("spawn");
+    let stderr = child.stderr.take().expect("stderr");
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let running = Running { child, lines };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = running.lines.recv_timeout(left).expect("a started line");
+        if line.contains("started") {
+            return running;
+        }
+    }
+}
+
+/// Every byte in the history's daily table, all interfaces together.
+pub fn totals(path: &Path) -> Counters {
+    let store = Store::open(path).expect("history");
+    store
+        .daily_rows()
+        .expect("days")
+        .iter()
+        .fold(Counters::default(), |sum, r| Counters {
+            rx: sum.rx + r.bytes.rx,
+            tx: sum.tx + r.bytes.tx,
+        })
+}

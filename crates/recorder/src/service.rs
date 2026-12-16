@@ -6,9 +6,12 @@
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
+use netglance_core::days::{day_key, last_days, local_date};
 use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
-use netglance_core::store::{Batch, EventRow, IfaceInfo, Store};
+use netglance_core::queries::Cover;
+use netglance_core::scope::Scope;
+use netglance_core::store::{self, Batch, EventRow, IfaceInfo, Store};
 
 use crate::live::{Live, Outcome};
 use crate::log;
@@ -111,6 +114,30 @@ impl Service {
 
     pub fn set_commit_every(&mut self, every: Duration) {
         self.commit_every = every;
+    }
+
+    /// Changes what the bar shows.
+    pub fn set_scope(&mut self, scope: Scope) {
+        self.live.set_scope(scope);
+    }
+
+    /// The bar's scope over the last seven local days, oldest first, with
+    /// the bytes not written yet: the card's figures.
+    pub fn week(&self) -> Result<Vec<(String, u64, u64)>, store::Error> {
+        let Some(today) = local_date(self.utc_s, self.live.tz()) else {
+            return Ok(Vec::new());
+        };
+        let cover = Cover {
+            scope: self.live.scope(),
+            all: self.live.all(),
+            pending: Some(self.live.pending()),
+        };
+        Ok(self
+            .store
+            .daily(&last_days(today, 7), cover)?
+            .into_iter()
+            .map(|(day, c)| (day_key(day), c.rx, c.tx))
+            .collect())
     }
 
     /// One wake-up: one sample, whatever time has passed since the last,

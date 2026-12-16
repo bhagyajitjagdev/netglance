@@ -127,10 +127,11 @@ pub const PANEL_INTERFACE: Interface = Interface {
             name: "Detach",
             args: &[],
         },
-        // id, label, kind.
+        // id, label, detail, kind: the card's network picker. The detail is
+        // the second line under the label (the connection, "Not connected").
         Member::Method {
             name: "ListSources",
-            args: &[out("sources", "a(sss)")],
+            args: &[out("sources", "a(ssss)")],
         },
         Member::Method {
             name: "SetSource",
