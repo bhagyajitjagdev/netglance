@@ -3,6 +3,7 @@
 //! history store arrive in Phase 1 of the build plan.
 
 pub mod counters;
+pub mod days;
 pub mod engine;
 pub mod interfaces;
 pub mod scope;
