@@ -7,6 +7,12 @@
 //!
 //! Prints one line per event, each with a wall-clock time in milliseconds,
 //! so a script can measure how quickly each event arrived.
+//!
+//! For the extension proofs (tasks 0.8 to 0.10) it also feeds a top bar:
+//! `--sequence si|iec|bit` replays the mockup's width test in one unit
+//! family instead of sending a constant, and `--interval-ms N` changes the
+//! tick interval. The properties `NumberSamples` and `UnitSamples` tell the
+//! extension which strings its slots must fit, so it needs no unit logic.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,13 +31,27 @@ const SCHEMA: &str = "io.github.bhagyajitjagdev.Netglance.Devel";
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
-struct Panel;
+struct Panel {
+    units: [&'static str; 3],
+}
 
 #[zbus::interface(name = "io.github.bhagyajitjagdev.Netglance.Panel1")]
 impl Panel {
     #[zbus(property)]
     fn api_version(&self) -> u32 {
         1
+    }
+
+    /// The widest numbers the text can hold (three significant digits).
+    #[zbus(property)]
+    fn number_samples(&self) -> Vec<String> {
+        ["8.88", "88.8", "888"].map(String::from).to_vec()
+    }
+
+    /// Every rate unit of the current family.
+    #[zbus(property)]
+    fn unit_samples(&self) -> Vec<String> {
+        self.units.map(String::from).to_vec()
     }
 
     #[zbus(signal)]
@@ -42,6 +62,58 @@ impl Panel {
         rx_text: &str,
         tx_text: &str,
     ) -> zbus::Result<()>;
+}
+
+/// The mockup's width test: every digit and unit edge, as (download, upload).
+const STEPS: [(&str, u8, &str, u8); 11] = [
+    ("0.00", 0, "0.00", 0),
+    ("9.99", 0, "9.99", 0),
+    ("10.0", 0, "10.0", 0),
+    ("99.9", 0, "99.9", 0),
+    ("100", 0, "100", 0),
+    ("999", 0, "999", 0),
+    ("1.00", 1, "1.00", 1),
+    ("9.99", 1, "12.3", 1),
+    ("99.9", 1, "123", 1),
+    ("999", 1, "999", 1),
+    ("1.00", 2, "1.00", 2),
+];
+
+fn family_units(family: &str) -> Option<[&'static str; 3]> {
+    match family {
+        "si" => Some(["kB/s", "MB/s", "GB/s"]),
+        "iec" => Some(["KiB/s", "MiB/s", "GiB/s"]),
+        "bit" => Some(["kbit/s", "Mbit/s", "Gbit/s"]),
+        _ => None,
+    }
+}
+
+struct Options {
+    sequence: Option<[&'static str; 3]>,
+    interval: Duration,
+}
+
+fn options() -> Result<Options, String> {
+    let mut options = Options {
+        sequence: None,
+        interval: Duration::from_secs(1),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let value = args.next().ok_or(format!("{arg} needs a value"))?;
+        match arg.as_str() {
+            "--sequence" => {
+                options.sequence =
+                    Some(family_units(&value).ok_or(format!("unknown family {value}"))?);
+            }
+            "--interval-ms" => {
+                let ms: u64 = value.parse().map_err(|_| format!("bad interval {value}"))?;
+                options.interval = Duration::from_millis(ms.max(50));
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+    }
+    Ok(options)
 }
 
 fn now_ms() -> u128 {
@@ -108,6 +180,15 @@ async fn watch_sleep(system: zbus::Connection, inhibitor: Inhibitor) {
 }
 
 fn main() -> glib::ExitCode {
+    let options = match options() {
+        Ok(options) => options,
+        Err(err) => {
+            eprintln!("spike: {err}");
+            return glib::ExitCode::from(2);
+        }
+    };
+    let units = options.sequence.unwrap_or(["kB/s", "MB/s", "GB/s"]);
+    let sequence = options.sequence.is_some();
     let context = glib::MainContext::default();
     let main_loop = glib::MainLoop::new(Some(&context), false);
 
@@ -115,7 +196,7 @@ fn main() -> glib::ExitCode {
     let session = context.block_on(async {
         zbus::connection::Builder::session()?
             .name(BUS_NAME)?
-            .serve_at(PATH, Panel)?
+            .serve_at(PATH, Panel { units })?
             .build()
             .await
     });
@@ -135,17 +216,43 @@ fn main() -> glib::ExitCode {
     };
     println!("spike: owns {BUS_NAME} at {}", now_ms());
 
-    // A Tick every second, sent from the GLib main loop.
+    // A Tick every interval, sent from the GLib main loop. Three failed
+    // sends in a row mean the bus is gone (a test's private bus was shut
+    // down), so the process ends instead of lingering.
     let sent = Rc::new(Cell::new(0u64));
-    let _tick = glib::timeout_add_local(Duration::from_secs(1), {
+    let failures = Rc::new(Cell::new(0u32));
+    let _tick = glib::timeout_add_local(options.interval, {
         let sent = sent.clone();
+        let failures = failures.clone();
+        let main_loop = main_loop.clone();
         move || {
+            if failures.get() >= 3 {
+                eprintln!("spike: the bus is gone; stopping");
+                main_loop.quit();
+                return glib::ControlFlow::Break;
+            }
+            let failures = failures.clone();
             let emitter = emitter.clone();
             let sent = sent.clone();
+            let (rx, tx) = if sequence {
+                let (dn, du, un, uu) = STEPS[(sent.get() as usize) % STEPS.len()];
+                (
+                    format!("{dn} {}", units[du as usize]),
+                    format!("{un} {}", units[uu as usize]),
+                )
+            } else {
+                ("12.3 MB/s".to_owned(), "456 kB/s".to_owned())
+            };
             glib::spawn_future_local(async move {
-                match Panel::tick(&emitter, 12_300_000, 456_000, "12.3 MB/s", "456 kB/s").await {
-                    Ok(()) => sent.set(sent.get() + 1),
-                    Err(err) => eprintln!("spike: Tick failed: {err}"),
+                match Panel::tick(&emitter, 12_300_000, 456_000, &rx, &tx).await {
+                    Ok(()) => {
+                        sent.set(sent.get() + 1);
+                        failures.set(0);
+                    }
+                    Err(err) => {
+                        failures.set(failures.get() + 1);
+                        eprintln!("spike: Tick failed: {err}");
+                    }
                 }
             });
             glib::ControlFlow::Continue

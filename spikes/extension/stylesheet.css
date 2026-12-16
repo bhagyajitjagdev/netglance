@@ -1,0 +1,17 @@
+/* Netglance proof (Phase 0). Digits are tabular so every digit has one width. */
+.netglance-box { spacing: 0.9em; }
+.netglance-dir { spacing: 0.3em; }
+.netglance-text { font-feature-settings: "tnum"; }
+.netglance-num { text-align: right; }
+.netglance-unit { text-align: left; }
+
+.netglance-card { spacing: 6px; min-width: 300px; }
+.netglance-caption { color: #c0bfc4; font-size: 0.89em; }
+.netglance-today { spacing: 22px; font-size: 1.36em; font-weight: bold; font-feature-settings: "tnum"; }
+.netglance-days { spacing: 0; }
+.netglance-day { color: #c0bfc4; font-size: 0.82em; text-align: center; }
+.netglance-row { spacing: 12px; font-feature-settings: "tnum"; }
+.netglance-row-now, .netglance-row-total { font-weight: bold; }
+.netglance-cell { text-align: right; }
+.netglance-swatch-down { background-color: #62a0ea; border-radius: 3px; width: 10px; height: 10px; }
+.netglance-swatch-up { background-color: #e66100; border-radius: 3px; width: 10px; height: 10px; }

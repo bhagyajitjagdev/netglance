@@ -1,0 +1,7 @@
+{
+  "uuid": "netglance-proof@bhagyajitjagdev.github.io",
+  "name": "Netglance proof",
+  "description": "Phase 0 proof of the Netglance top bar and card (tasks 0.8 to 0.11). Deleted when Phase 0 ends.",
+  "shell-version": ["50", "51"],
+  "url": "https://github.com/bhagyajitjagdev/netglance"
+}
