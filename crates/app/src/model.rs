@@ -95,6 +95,28 @@ fn month_last(d: Date) -> Date {
 }
 
 /// The range a period covers around an anchor day.
+/// "Last seen today", "Last seen yesterday", "Last seen 2 Dec" (or
+/// "2 December" when `long`), with the year when it is not this one.
+pub fn last_seen(utc: i64, today: Date, tz: &TimeZone, long: bool) -> String {
+    let Ok(t) = jiff::Timestamp::from_second(utc) else {
+        return "Not connected".into();
+    };
+    let day = t.to_zoned_datetime(tz.clone()).date();
+    if day == today {
+        return "Last seen today".into();
+    }
+    if today.yesterday().is_ok_and(|y| y == day) {
+        return "Last seen yesterday".into();
+    }
+    let month = if long { "%B" } else { "%b" };
+    let format = if day.year() == today.year() {
+        format!("%-d {month}")
+    } else {
+        format!("%-d {month} %Y")
+    };
+    format!("Last seen {}", day.strftime(&format))
+}
+
 pub fn span(period: Period, anchor: Date, tz: &TimeZone) -> Span {
     let (first, last) = match period {
         Period::Day => (anchor, anchor),
@@ -266,6 +288,39 @@ mod tests {
 
     fn utc() -> TimeZone {
         TimeZone::UTC
+    }
+
+    #[test]
+    fn last_seen_reads_naturally() {
+        let india = TimeZone::posix("IST-5:30").expect("zone");
+        let today = date(2026, 12, 16);
+        // 16 Dec 10:13 UTC is 15:43 in India.
+        assert_eq!(
+            last_seen(1_797_416_000, today, &india, false),
+            "Last seen today"
+        );
+        assert_eq!(
+            last_seen(1_797_416_000 - 86_400, today, &india, false),
+            "Last seen yesterday"
+        );
+        // 2 Dec 09:40 UTC.
+        assert_eq!(
+            last_seen(1_796_204_400, today, &india, false),
+            "Last seen 2 Dec"
+        );
+        assert_eq!(
+            last_seen(1_796_204_400, today, &india, true),
+            "Last seen 2 December"
+        );
+        assert_eq!(
+            last_seen(1_796_204_400 - 365 * 86_400, today, &india, false),
+            "Last seen 2 Dec 2025"
+        );
+        // 15 Dec 20:00 UTC is already 16 Dec in India: today, not yesterday.
+        assert_eq!(
+            last_seen(1_797_364_800, today, &india, false),
+            "Last seen today"
+        );
     }
 
     #[test]

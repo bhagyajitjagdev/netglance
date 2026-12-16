@@ -13,8 +13,12 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Loopback,
-    /// Wired, including Ethernet over USB (phone tethering, docks).
+    /// Wired, including Ethernet over USB (docks, adapters).
     Ethernet,
+    /// A phone sharing its connection over USB: Android's RNDIS or the
+    /// iPhone's driver. Newer Android phones may use the same driver as
+    /// docks (CDC NCM) and then read as Ethernet.
+    Tethering,
     Wifi,
     MobileBroadband,
     Bluetooth,
@@ -35,6 +39,7 @@ impl Kind {
         match self {
             Kind::Loopback => "loopback",
             Kind::Ethernet => "ethernet",
+            Kind::Tethering => "tethering",
             Kind::Wifi => "wifi",
             Kind::MobileBroadband => "mobile-broadband",
             Kind::Bluetooth => "bluetooth",
@@ -48,9 +53,10 @@ impl Kind {
         }
     }
 
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Loopback,
         Kind::Ethernet,
+        Kind::Tethering,
         Kind::Wifi,
         Kind::MobileBroadband,
         Kind::Bluetooth,
@@ -115,6 +121,7 @@ impl Interface {
             Kind::Loopback => "Loopback",
             Kind::Ethernet if self.usb => "USB Ethernet",
             Kind::Ethernet => "Ethernet",
+            Kind::Tethering => "USB tethering",
             Kind::Wifi => "Wi-Fi",
             Kind::MobileBroadband => "Mobile broadband",
             Kind::Bluetooth => "Bluetooth",
@@ -236,6 +243,8 @@ pub fn read_one(root: &Path, name: &str) -> Option<Interface> {
         Kind::Tunnel
     } else if arp_type == Some(TYPE_PPP) {
         Kind::Ppp
+    } else if physical && usb && tethering_driver(&dir) {
+        Kind::Tethering
     } else if physical {
         Kind::Ethernet
     } else {
@@ -248,6 +257,17 @@ pub fn read_one(root: &Path, name: &str) -> Option<Interface> {
         usb,
         ifindex,
     })
+}
+
+/// The USB drivers phones share their connection with: Android's RNDIS and
+/// the iPhone's. Docks and adapters use others.
+const TETHERING_DRIVERS: [&str; 2] = ["rndis_host", "ipheth"];
+
+fn tethering_driver(dir: &Path) -> bool {
+    fs::read_link(dir.join("device/driver"))
+        .ok()
+        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .is_some_and(|d| TETHERING_DRIVERS.contains(&d.as_str()))
 }
 
 #[cfg(test)]
@@ -318,6 +338,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_phone_on_usb_is_tethering_and_a_dock_is_ethernet() {
+        let t = Tree::new();
+        t.iface("enp0s20f0u1", 1, "", Some("usb"), &[])
+            .iface("enp0s13f0u2", 1, "", Some("usb"), &[])
+            .iface("enp0s20f0u3", 1, "", Some("usb"), &[]);
+        let driver = |name: &str, driver: &str| {
+            symlink(
+                t.0.join("sys/bus/usb/drivers").join(driver),
+                t.0.join("devices").join(name).join("driver"),
+            )
+            .expect("driver");
+        };
+        driver("enp0s20f0u1", "rndis_host");
+        driver("enp0s13f0u2", "cdc_ncm");
+        driver("enp0s20f0u3", "ipheth");
+        assert_eq!(
+            t.kind("enp0s20f0u1"),
+            (Kind::Tethering, true, true, Role::Counted)
+        );
+        assert_eq!(
+            t.kind("enp0s13f0u2"),
+            (Kind::Ethernet, true, true, Role::Counted)
+        );
+        assert_eq!(t.kind("enp0s20f0u3").0, Kind::Tethering);
+        let phone = read_one(&t.0, "enp0s20f0u1").expect("phone");
+        assert_eq!(phone.label(), "USB tethering");
+        // Recorded and read back, it is still a device counted in All.
+        assert_eq!(
+            Interface::recorded(phone.name, phone.kind, true).role(),
+            Role::Counted
+        );
     }
 
     #[test]

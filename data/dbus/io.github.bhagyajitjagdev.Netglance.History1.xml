@@ -5,6 +5,7 @@
   <interface name="io.github.bhagyajitjagdev.Netglance.History1">
     <property name="ApiVersion" type="u" access="read"/>
     <property name="Interfaces" type="a(sssbb)" access="read"/>
+    <property name="Absent" type="a(sssbx)" access="read"/>
     <property name="Health" type="s" access="read"/>
     <signal name="HistoryChanged">
       <arg name="local_day" type="s"/>

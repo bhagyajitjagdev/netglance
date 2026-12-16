@@ -32,6 +32,11 @@ pub struct Scope {
     pub iface: String,
     /// Today's received and sent bytes.
     pub today: (u64, u64),
+    /// Present now. An unplugged device, or a VPN that is off, keeps its
+    /// history and is listed under "Not connected".
+    pub connected: bool,
+    /// When an absent one was last seen (UTC seconds).
+    pub last_seen: Option<i64>,
 }
 
 /// What the recorder is doing.
@@ -178,6 +183,8 @@ impl FixtureSource {
             "iface:wlp0s20f3" => &[Net::Wifi],
             "iface:enp7s0f1" => &[Net::Ethernet],
             "iface:wg0" => &[Net::Vpn],
+            // Unplugged, with no usage in the fixture's weeks.
+            "iface:enp0s20f0u1" => &[],
             _ => &[Net::Wifi, Net::Ethernet],
         }
     }
@@ -225,6 +232,9 @@ impl DataSource for FixtureSource {
     fn scopes(&self) -> Answer<Vec<Scope>> {
         let today = |nets: &[Net]| self.day(fixture::TODAY, nets);
         let scope = |id: &str, name: &str, subtitle: &str, icon, in_all| Scope {
+            connected: id != "iface:enp0s20f0u1",
+            // 2 December, 15:10 in India: the mockup's "Last seen 2 December".
+            last_seen: (id == "iface:enp0s20f0u1").then_some(1_796_204_400),
             tunnel: id == "iface:wg0",
             iface: id.strip_prefix("iface:").unwrap_or("").to_owned(),
             id: id.to_owned(),
@@ -262,6 +272,13 @@ impl DataSource for FixtureSource {
                 "wg0, not counted in All networks",
                 "network-vpn-symbolic",
                 false,
+            ),
+            scope(
+                "iface:enp0s20f0u1",
+                "USB tethering",
+                "enp0s20f0u1, not connected",
+                "phone-symbolic",
+                true,
             ),
         ])))
     }
@@ -423,8 +440,15 @@ mod tests {
         let src = FixtureSource::new(FixtureState::Data, TimeZone::UTC);
         assert_eq!(src.today(), fixture::TODAY);
         let scopes = src.scopes().now_or_never().expect("ready").expect("ok");
-        assert_eq!(scopes.len(), 4);
+        assert_eq!(scopes.len(), 5);
         assert_eq!(total(scopes[0].today.0 + scopes[0].today.1), "2.67 GB");
+        // The unplugged phone: listed, counted in All, no bytes today.
+        let phone = &scopes[4];
+        assert_eq!(
+            (phone.name.as_str(), phone.connected, phone.in_all),
+            ("USB tethering", false, true)
+        );
+        assert_eq!(phone.today, (0, 0));
         let week = src
             .daily("all", 7)
             .now_or_never()

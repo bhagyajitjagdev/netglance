@@ -157,6 +157,14 @@ impl Error {
     }
 }
 
+/// An interface the history holds, and the last write that saw it (UTC
+/// seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedIface {
+    pub iface: Interface,
+    pub last_seen: i64,
+}
+
 /// Where bytes belong: an interface, and the network it was connected to
 /// (a NetworkManager connection UUID), when known.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -643,24 +651,28 @@ impl Store {
         Ok(())
     }
 
-    /// Every interface the history has recorded, gone or present, by name.
-    /// A kind this build does not know is skipped.
-    pub fn recorded_interfaces(&self) -> Result<Vec<Interface>, Error> {
+    /// Every interface the history has recorded, gone or present, by name,
+    /// with when it was last seen. A kind this build does not know is skipped.
+    pub fn recorded_interfaces(&self) -> Result<Vec<RecordedIface>, Error> {
         let mut stmt = self
             .conn
-            .prepare("SELECT name, kind, usb FROM iface ORDER BY name")?;
+            .prepare("SELECT name, kind, usb, last_seen FROM iface ORDER BY name")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (name, kind, usb) = row?;
+            let (name, kind, usb, last_seen) = row?;
             if let Some(kind) = Kind::from_key(&kind) {
-                out.push(Interface::recorded(name, kind, usb != 0));
+                out.push(RecordedIface {
+                    iface: Interface::recorded(name, kind, usb != 0),
+                    last_seen,
+                });
             }
         }
         Ok(out)

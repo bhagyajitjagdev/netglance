@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::StreamExt;
-use netglance_core::contract::{self, API_VERSION};
+use netglance_core::contract::{self, HISTORY_API_VERSION, PANEL_API_VERSION};
 use netglance_core::interfaces::{Kind, Role};
 use netglance_core::scope::Scope;
 use netglance_core::units;
@@ -89,9 +89,10 @@ fn rank(kind: Kind, role: Role) -> (u8, u8) {
     let kind = match kind {
         Kind::Wifi => 0,
         Kind::Ethernet => 1,
-        Kind::MobileBroadband => 2,
-        Kind::Bluetooth => 3,
-        _ => 4,
+        Kind::Tethering => 2,
+        Kind::MobileBroadband => 3,
+        Kind::Bluetooth => 4,
+        _ => 5,
     };
     (u8::from(role != Role::Counted), kind)
 }
@@ -164,7 +165,7 @@ pub struct Panel {
 impl Panel {
     #[zbus(property)]
     fn api_version(&self) -> u32 {
-        API_VERSION
+        PANEL_API_VERSION
     }
 
     #[zbus(property)]
@@ -351,13 +352,19 @@ pub struct History {
 impl History {
     #[zbus(property)]
     fn api_version(&self) -> u32 {
-        API_VERSION
+        HISTORY_API_VERSION
     }
 
     /// name, kind, label, up, counted in All.
     #[zbus(property)]
     fn interfaces(&self) -> Vec<(String, String, String, bool, bool)> {
         lock(&self.shared).service.interfaces()
+    }
+
+    /// Not present now: name, kind, label, counted in All, last seen.
+    #[zbus(property)]
+    fn absent(&self) -> Vec<(String, String, String, bool, i64)> {
+        lock(&self.shared).service.absent()
     }
 
     #[zbus(property)]
@@ -459,7 +466,11 @@ pub async fn announce(conn: zbus::Connection, changes: Changes) {
             sent = sent.and(history.get().await.health_changed(emitter).await);
         }
         if changes.interfaces {
-            sent = sent.and(history.get().await.interfaces_changed(emitter).await);
+            // Absent changes with Interfaces: a device comes or goes, or a
+            // switch for All changes.
+            let history = history.get().await;
+            sent = sent.and(history.interfaces_changed(emitter).await);
+            sent = sent.and(history.absent_changed(emitter).await);
         }
     }
     if let Ok(panel) = server.interface::<_, Panel>(path.as_str()).await {

@@ -607,25 +607,33 @@ impl Inner {
         let main = adw::SidebarSection::new();
         let others = adw::SidebarSection::new();
         others.set_title(Some("Not counted in All networks"));
+        let absent = adw::SidebarSection::new();
+        absent.set_title(Some("Not connected"));
         let mut selected = 0;
         let mut order = Vec::new();
-        for s in scopes
-            .iter()
-            .filter(|s| s.in_all)
-            .chain(scopes.iter().filter(|s| !s.in_all))
-        {
+        let (tz, today) = (self.source.tz(), self.source.today());
+        // Counted, then not counted, then whatever is not here now.
+        let section = |s: &Scope| match (s.connected, s.in_all) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, _) => 2,
+        };
+        let mut sorted: Vec<&Scope> = scopes.iter().collect();
+        sorted.sort_by_key(|s| section(s));
+        for s in sorted {
+            let subtitle = match s.last_seen {
+                Some(t) if !s.connected => model::last_seen(t, today, &tz, false),
+                _ => format!("{} today", total(s.today.0.saturating_add(s.today.1))),
+            };
             let item = adw::SidebarItem::builder()
                 .title(&s.name)
-                .subtitle(format!(
-                    "{} today",
-                    total(s.today.0.saturating_add(s.today.1))
-                ))
+                .subtitle(subtitle)
                 .icon_name(s.icon)
                 .build();
-            if s.in_all {
-                main.append(item)
-            } else {
-                others.append(item)
+            match section(s) {
+                0 => main.append(item),
+                1 => others.append(item),
+                _ => absent.append(item),
             }
             if s.id == current {
                 selected = order.len();
@@ -637,8 +645,11 @@ impl Inner {
         }
         self.sidebar.remove_all();
         self.sidebar.append(main);
-        if order.iter().any(|s| !s.in_all) {
+        if order.iter().any(|s| section(s) == 1) {
             self.sidebar.append(others);
+        }
+        if order.iter().any(|s| section(s) == 2) {
+            self.sidebar.append(absent);
         }
         self.sidebar.set_selected(selected as u32);
         self.scopes.replace(order);

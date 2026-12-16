@@ -11,10 +11,10 @@ use jiff::tz::TimeZone;
 use netglance_core::contract::{self, Health};
 use netglance_core::days::{day_bounds, day_key, last_days, local_date};
 use netglance_core::engine::{Engine, Event};
-use netglance_core::interfaces::{Interface, Role};
+use netglance_core::interfaces::Role;
 use netglance_core::queries::{self, Cover};
 use netglance_core::scope::{Membership, Scope};
-use netglance_core::store::{self, Batch, EventRow, IfaceInfo, NetworkInfo, Store};
+use netglance_core::store::{self, Batch, EventRow, IfaceInfo, NetworkInfo, RecordedIface, Store};
 
 use crate::live::{Display, Live, Outcome};
 use crate::log;
@@ -169,7 +169,10 @@ pub struct Service {
     /// The history, or an in-memory stand-in while it cannot be used.
     store: Store,
     /// The interfaces the history holds (see `reload_recorded`).
-    recorded: Vec<Interface>,
+    recorded: Vec<RecordedIface>,
+    /// Interfaces seen since the last write, so one unplugged before it is
+    /// still written with its own kind.
+    unwritten: std::collections::BTreeMap<String, IfaceInfo>,
     /// What "All" covers in history queries (see `refresh_history_all`).
     history_all: std::collections::BTreeSet<String>,
     /// `store` is the real history.
@@ -273,6 +276,7 @@ impl Service {
             record_names: true,
             zone_checked_at: None,
             recorded: Vec::new(),
+            unwritten: std::collections::BTreeMap::new(),
             history_all: std::collections::BTreeSet::new(),
         };
         service.reload_recorded();
@@ -327,7 +331,11 @@ impl Service {
     /// and those present now, whose newest bytes may not be written yet.
     fn refresh_history_all(&mut self) {
         let mut all = self.live.all().clone();
-        all.extend(self.live.membership().all_of(self.recorded.iter()));
+        all.extend(
+            self.live
+                .membership()
+                .all_of(self.recorded.iter().map(|r| &r.iface)),
+        );
         self.history_all = all;
     }
 
@@ -465,6 +473,31 @@ impl Service {
             all: &self.history_all,
             pending: Some(self.live.pending()),
         }
+    }
+
+    /// Interfaces the history holds that are not present now: name, kind,
+    /// label, counted in All, last seen (UTC seconds). Gone ones keep their
+    /// place in All (`refresh_history_all`), so the app lists them too.
+    pub fn absent(&self) -> Vec<(String, String, String, bool, i64)> {
+        let present: std::collections::BTreeSet<String> = self
+            .source
+            .known()
+            .iter()
+            .map(|k| k.iface.name.clone())
+            .collect();
+        self.recorded
+            .iter()
+            .filter(|r| !present.contains(&r.iface.name))
+            .map(|r| {
+                (
+                    r.iface.name.clone(),
+                    r.iface.kind.key().to_owned(),
+                    r.iface.label().to_owned(),
+                    self.live.membership().in_all(&r.iface),
+                    r.last_seen,
+                )
+            })
+            .collect()
     }
 
     /// Every recorded interface present now: name, kind, label, up, in All.
@@ -726,6 +759,16 @@ impl Service {
         let known = self.source.known();
         let outcome = self.live.step(&sample, &known);
         if sample.refreshed {
+            for k in known.iter().filter(|k| k.iface.role() != Role::Ignored) {
+                self.unwritten.insert(
+                    k.iface.name.clone(),
+                    IfaceInfo {
+                        name: k.iface.name.clone(),
+                        kind: k.iface.kind,
+                        usb: k.iface.usb,
+                    },
+                );
+            }
             self.refresh_history_all();
         }
         self.mono_ns = sample.clock.mono_ns;
@@ -777,7 +820,8 @@ impl Service {
                 }
             }
         }
-        let ifaces: Vec<IfaceInfo> = self
+        // Present ones as they are now, then any gone since the last write.
+        let mut ifaces: Vec<IfaceInfo> = self
             .source
             .known()
             .into_iter()
@@ -788,6 +832,11 @@ impl Service {
                 usb: k.iface.usb,
             })
             .collect();
+        for (name, info) in &self.unwritten {
+            if !ifaces.iter().any(|i| &i.name == name) {
+                ifaces.push(info.clone());
+            }
+        }
         let state = self.live.snapshot();
         let networks: Vec<NetworkInfo> = self.seen.values().cloned().collect();
         let batch = Batch {
@@ -801,6 +850,7 @@ impl Service {
         match self.store.commit(&batch) {
             Ok(()) => {
                 self.live.clear_pending();
+                self.unwritten.clear();
                 self.reload_recorded();
                 self.events.clear();
                 self.seen.clear();
@@ -900,11 +950,46 @@ mod tests {
             (55_000, 5_500),
             "the phone's bytes stay in All"
         );
+        // Listed as absent, still counted in All, seen at the last write.
+        let absent = service.absent();
+        assert_eq!(absent.len(), 1);
+        assert_eq!(
+            (
+                absent[0].0.as_str(),
+                absent[0].1.as_str(),
+                absent[0].2.as_str(),
+                absent[0].3
+            ),
+            ("usb0", "ethernet", "Ethernet", true)
+        );
+        assert!((now - absent[0].4).abs() < 60, "last seen {}", absent[0].4);
         // And from the file alone, after a restart without the phone.
         assert!(service.commit());
         drop(service);
-        let service = start(&root);
+        let mut service = start(&root);
         assert_eq!(all(&service), (55_000, 5_500));
+        assert_eq!(service.absent().len(), 1);
+
+        // A device unplugged before any write is still written as what it
+        // was, not as a nameless virtual interface.
+        root.iface("usb1", 4, true);
+        root.counters(&[("eth0", e.0, e.1), ("usb1", 1_000, 100)]);
+        service.wake();
+        std::fs::remove_dir_all(root.0.join("sys/class/net/usb1")).expect("unplug");
+        root.counters(&[("eth0", e.0, e.1)]);
+        service.wake();
+        assert!(service.commit());
+        let kinds: Vec<(String, &str)> = service
+            .store()
+            .recorded_interfaces()
+            .expect("recorded")
+            .into_iter()
+            .map(|r| (r.iface.name, r.iface.kind.key()))
+            .collect();
+        assert!(
+            kinds.contains(&("usb1".to_owned(), "ethernet")),
+            "{kinds:?}"
+        );
     }
 
     #[test]

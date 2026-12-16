@@ -98,8 +98,14 @@ fn history_answers_every_question_and_clears() {
         assert_eq!(health, "ok");
         assert_eq!(
             u32::try_from(property(&conn, HISTORY, "ApiVersion").await).expect("u"),
-            1
+            netglance_core::contract::HISTORY_API_VERSION
         );
+        // Version 2: nothing is absent while every interface is here.
+        let absent: Vec<(String, String, String, bool, i64)> = property(&conn, HISTORY, "Absent")
+            .await
+            .try_into()
+            .expect("a(sssbx)");
+        assert!(absent.is_empty(), "{absent:?}");
 
         let daily: Vec<(String, u64, u64)> = call(&conn, HISTORY, "GetDaily", &("all", 3u32))
             .await

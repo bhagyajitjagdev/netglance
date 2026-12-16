@@ -146,6 +146,7 @@ fn and_list(names: &[String]) -> String {
 fn icon(kind: &str) -> &'static str {
     match kind {
         "wifi" => "network-wireless-symbolic",
+        "tethering" => "phone-symbolic",
         "wireguard" | "tunnel" | "ppp" => "network-vpn-symbolic",
         "mobile-broadband" => "network-cellular-connected-symbolic",
         "bluetooth" => "bluetooth-symbolic",
@@ -344,6 +345,8 @@ impl DataSource for RecorderSource {
                 tunnel: false,
                 iface: String::new(),
                 today: today("all".into()).await?,
+                connected: true,
+                last_seen: None,
             }];
             for (name, kind, label, _up, in_all) in interfaces {
                 let d = detail(&name);
@@ -366,6 +369,29 @@ impl DataSource for RecorderSource {
                     in_all,
                     tunnel: matches!(kind.as_str(), "wireguard" | "tunnel" | "ppp"),
                     iface: name.clone(),
+                    connected: true,
+                    last_seen: None,
+                });
+            }
+            // Unplugged devices and VPNs that are off, with their history.
+            // A recorder older than History1 version 2 has none to give.
+            let absent: Vec<(String, String, String, bool, i64)> =
+                property(conn.clone(), HISTORY, "Absent")
+                    .await
+                    .unwrap_or_default();
+            for (name, kind, label, in_all, last_seen) in absent {
+                let id = format!("iface:{name}");
+                scopes.push(Scope {
+                    today: today(id.clone()).await?,
+                    id,
+                    name: label,
+                    subtitle: format!("{name}, not connected"),
+                    icon: icon(&kind),
+                    in_all,
+                    tunnel: matches!(kind.as_str(), "wireguard" | "tunnel" | "ppp"),
+                    iface: name,
+                    connected: false,
+                    last_seen: Some(last_seen),
                 });
             }
             Ok(scopes)

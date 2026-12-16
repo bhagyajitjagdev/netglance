@@ -9,8 +9,12 @@
 
 use crate::scope::Scope;
 
-/// Counts additive changes to `Panel1` and `History1`.
-pub const API_VERSION: u32 = 1;
+/// Counts additive changes to `Panel1`. The top bar asks for a new login
+/// when the recorder's is higher than its own.
+pub const PANEL_API_VERSION: u32 = 1;
+
+/// Counts additive changes to `History1`. 2: `Absent`.
+pub const HISTORY_API_VERSION: u32 = 2;
 
 pub const PANEL: &str = "io.github.bhagyajitjagdev.Netglance.Panel1";
 pub const HISTORY: &str = "io.github.bhagyajitjagdev.Netglance.History1";
@@ -199,6 +203,13 @@ pub const HISTORY_INTERFACE: Interface = Interface {
         Member::Property {
             name: "Interfaces",
             signature: "a(sssbb)",
+        },
+        // Interfaces the history holds that are not present now (unplugged,
+        // or a VPN that is off): name, kind, label, counted in All, last seen
+        // (UTC seconds).
+        Member::Property {
+            name: "Absent",
+            signature: "a(sssbx)",
         },
         // One of the `Health` keys.
         Member::Property {

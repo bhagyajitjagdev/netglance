@@ -267,8 +267,12 @@ fn members(scopes: &[Scope]) -> String {
     }
 }
 
-/// The subpage: one switch per device and per tunnel.
-fn networks_page(settings: Option<&gio::Settings>, scopes: &[Scope]) -> adw::NavigationPage {
+/// The subpage: one switch per device and per tunnel, present or not.
+fn networks_page(
+    settings: Option<&gio::Settings>,
+    scopes: &[Scope],
+    source: &dyn DataSource,
+) -> adw::NavigationPage {
     let page = adw::PreferencesPage::new();
     let devices = adw::PreferencesGroup::builder().title("Devices").build();
     let tunnels = adw::PreferencesGroup::builder()
@@ -280,7 +284,9 @@ fn networks_page(settings: Option<&gio::Settings>, scopes: &[Scope]) -> adw::Nav
         .find(|s| s.id != "all" && !s.tunnel && s.in_all)
         .map(|s| s.name.clone());
     for s in scopes.iter().filter(|s| s.id != "all") {
-        let subtitle = if s.tunnel {
+        let subtitle = if let (false, Some(t)) = (s.connected, s.last_seen) {
+            crate::model::last_seen(t, source.today(), &source.tz(), true)
+        } else if s.tunnel {
             match &device_name {
                 Some(d) => format!("{}. Its traffic is already counted on {d}", s.iface),
                 None => s.iface.clone(),
@@ -333,7 +339,11 @@ pub fn push_networks(dialog: &adw::PreferencesDialog, source: Rc<dyn DataSource>
     let dialog = dialog.downgrade();
     glib::spawn_future_local(async move {
         if let (Ok(scopes), Some(dialog)) = (scopes.await, dialog.upgrade()) {
-            dialog.push_subpage(&networks_page(settings().as_ref(), &scopes));
+            dialog.push_subpage(&networks_page(
+                settings().as_ref(),
+                &scopes,
+                source.as_ref(),
+            ));
         }
     });
 }
@@ -579,6 +589,7 @@ pub fn present(
         let network = network.downgrade();
         let counted = counted.downgrade();
         let dialog = dialog.downgrade();
+        let page_source = source.clone();
         let settings = settings.clone();
         async move {
             let Ok(scopes) = scopes.await else { return };
@@ -587,9 +598,14 @@ pub fn present(
                 counted.connect_activated({
                     let scopes = scopes.clone();
                     let settings = settings.clone();
+                    let source = page_source.clone();
                     move |_| {
                         if let Some(dialog) = dialog.upgrade() {
-                            dialog.push_subpage(&networks_page(settings.as_ref(), &scopes));
+                            dialog.push_subpage(&networks_page(
+                                settings.as_ref(),
+                                &scopes,
+                                source.as_ref(),
+                            ));
                         }
                     }
                 });
@@ -597,6 +613,8 @@ pub fn present(
             let Some(network) = network.upgrade() else {
                 return;
             };
+            // The bar shows what is present; an unplugged device has no speed.
+            let scopes: Vec<Scope> = scopes.into_iter().filter(|s| s.connected).collect();
             let names: Vec<String> = scopes
                 .iter()
                 .map(|s| {
