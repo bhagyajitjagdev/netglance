@@ -46,13 +46,26 @@ make install PREFIX=$HOME/.local
 
 This installs the app, the recorder (as a systemd user service, enabled and started) and the extension under `~/.local`. Log out and back in, then `gnome-extensions enable netglance@bhagyajitjagdev.github.io`. `make uninstall` removes it all again, except your history.
 
-## What is counted
+## Uninstall
 
-Netglance counts what your network card counts: every byte of every packet, including the headers that carry it. A file's size counts only its contents, so a download shows up about 5 percent larger than the file: each packet carries up to 1,448 bytes of the file and about 66 bytes of headers over IPv4 (a little more over IPv6), and encryption adds a little more. Measured here: a 1,073,741,824-byte file came out as 1,132.8 MB received, and the kernel's own counters agreed with Netglance to within 0.001 percent.
+Installed from Copr:
 
-Your provider may count differently: at their own equipment, rounded, and including traffic Netglance cannot see, such as other devices on your network. Netglance counts this computer only.
+```sh
+sudo dnf remove netglance gnome-shell-extension-netglance
+sudo dnf copr remove bhagyajitjagdev/netglance   # removes the repository too
+```
 
-A small background service, the recorder, reads the counters every second while the top bar shows them (or at the interval you choose in Preferences), and every 5 seconds otherwise. It keeps counting while you are logged in, even with no window open, and saves to disk once a minute and before the computer sleeps or shuts down. Bytes that cross the network while you are logged out are counted at your next login, as long as the computer has not restarted.
+Installed from source, in the cloned folder:
+
+```sh
+make uninstall PREFIX=$HOME/.local   # the app, the recorder and its service, and the extension
+```
+
+Your history stays in `~/.local/share/netglance/`; delete that folder to remove it. To also forget Netglance's preferences, run `dconf reset -f /io/github/bhagyajitjagdev/Netglance/`.
+
+## Why the totals look a little high
+
+Netglance counts everything your network card sends and receives, including the small headers every packet carries, so a download shows up about 5 percent larger than the file itself. Your provider may count differently, and may include other devices on your network; Netglance counts this computer only. It keeps counting while you are logged in, even with no window open.
 
 ## Your data
 
@@ -61,7 +74,6 @@ Everything stays on this computer, in `~/.local/share/netglance/history.sqlite3`
 - **Export**: in the app, the menu, then **Export Usage…** (`Ctrl+E`): a network, a period, a detail (5 minutes, hour, day or month) and CSV or JSON.
 - **Back up**: copy the folder `~/.local/share/netglance/` while the recorder is stopped (`systemctl --user stop netglance-recorder`, then start it again), or use any SQLite backup tool, which is safe while it runs.
 - **Clear**: Preferences, History, **Clear History…**. A backup is made in `~/.local/share/netglance/backup/` first.
-- Uninstalling leaves the history where it is; delete the folder to remove it.
 
 ## Building and testing
 
