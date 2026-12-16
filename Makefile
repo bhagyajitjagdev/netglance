@@ -42,14 +42,23 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate test-ns failure-drill dist ext-zip install-check schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
+.PHONY: build gate bump test-ns failure-drill dist ext-zip install-check schema dbus extension extension-release ui-dump ext-check dev-install dev-uninstall install install-data uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
 
-# Run after every task: format check, clippy with warnings as errors, tests.
+# Run after every task: format check, clippy with warnings as errors, tests,
+# and one version everywhere (tools/version.py).
 gate:
 	cd "$(ROOT)" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+	python3 -I "$(ROOT)/tools/version.py" check
+
+# Sets a new version in every file that carries it, with release notes to
+# fill in: make bump VERSION=0.2.0 (given on the command line, it overrides
+# the version read from Cargo.toml). Merging it into main releases it.
+bump:
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make bump VERSION=X.Y.Z"; exit 1; }
+	python3 -I "$(ROOT)/tools/version.py" bump "$(VERSION)"
 
 # The recorder against real kernel counters inside a private user, network
 # and mount namespace. Skipped where user namespaces are unavailable.
