@@ -172,16 +172,34 @@ impl PrivateBus {
         )
         .expect("bus.conf");
         let socket = dir.join("bus.sock");
-        // dbus-daemon, not dbus-broker: its launcher talks to the session's
-        // systemd, which a test must not touch and a CI container lacks.
-        let child = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", dir.join("bus.conf").display()))
-            .arg(format!("--address=unix:path={}", socket.display()))
-            .args(["--nofork", "--nopidfile", "--nosyslog"])
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(dir.join("bus.log")).expect("bus log"))
-            .spawn()
-            .expect("start the private bus: the tests need dbus-daemon (dnf install dbus-daemon)");
+        let log = std::fs::File::create(dir.join("bus.log")).expect("bus log");
+        // dbus-daemon when installed: it needs nothing outside the test.
+        // Otherwise dbus-broker, whose launcher also talks to the session's
+        // systemd (it activates nothing here, with no service folders).
+        let child = if Command::new("dbus-daemon")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+                .arg(format!("--address=unix:path={}", socket.display()))
+                .args(["--nofork", "--nopidfile", "--nosyslog"])
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("start the private bus (dbus-daemon)")
+        } else {
+            Command::new("systemd-socket-activate")
+                .args(["-E", "XDG_RUNTIME_DIR", "-l"])
+                .arg(&socket)
+                .args(["dbus-broker-launch", "--scope", "user", "--config-file"])
+                .arg(dir.join("bus.conf"))
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("start the private bus (dbus-broker)")
+        };
         let deadline = Instant::now() + Duration::from_secs(5);
         while !socket.exists() {
             assert!(

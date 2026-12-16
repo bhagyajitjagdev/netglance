@@ -19,7 +19,7 @@ env:
   FEDORA_DEPS: >-
     git gcc make python3 rust cargo clippy rustfmt
     gtk4-devel libadwaita-devel glib2-devel
-    dbus-daemon systemd desktop-file-utils appstream
+    systemd desktop-file-utils appstream
     rpm-build systemd-rpm-macros gnome-shell xz
 
 jobs:
@@ -35,9 +35,10 @@ jobs:
       - if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: python3 tools/version.py check --released
 
-  # make gate: format, clippy with warnings as errors, every test (the
-  # recorder's integration tests start their own private dbus-daemon), the
-  # version.
+  # make gate without the recorder's integration tests: formatting, clippy
+  # with warnings as errors, the unit tests and the version. The integration
+  # tests start a private bus beside a user session, which a container does
+  # not have; they run in make gate on a desktop, before every commit.
   gate:
     runs-on: ubuntu-latest
     container: fedora:44
@@ -45,10 +46,10 @@ jobs:
       - run: for try in 1 2 3; do dnf -y install $FEDORA_DEPS && exit 0; sleep 30; done; exit 1
         shell: sh
       - uses: actions/checkout@v7
-      # dbus-daemon, the tests' private bus, will not start without a machine
-      # ID, which a container image does not have.
-      - run: systemd-machine-id-setup
-      - run: make gate
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --locked --lib --bins
+      - run: python3 tools/version.py check
 
   # The package: sources, RPMs, what they hold, and the validators that run
   # in its %check; then the extension's zip.
