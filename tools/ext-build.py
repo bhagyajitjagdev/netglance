@@ -61,12 +61,14 @@ def main():
         f"export const APP_PATH = {json.dumps(path)};\n"
     )
 
+    # Panel1 whole, for the proxy; History1 by name only, for its one signal.
+    # Nothing the extension does not use is shipped (review rules).
     lines = ["// Written by tools/ext-build.py from data/dbus/: the recorder's D-Bus contract.", ""]
-    for name_, xml in (("PANEL", "Panel1"), ("HISTORY", "History1")):
-        iface = f"io.github.bhagyajitjagdev.Netglance.{xml}"
-        text = (ROOT / "data" / "dbus" / f"{iface}.xml").read_text()
-        lines.append(f"export const {name_} = {json.dumps(iface)};")
-        lines.append(f"export const {name_}_XML = {json.dumps(text)};")
+    panel = "io.github.bhagyajitjagdev.Netglance.Panel1"
+    text = (ROOT / "data" / "dbus" / f"{panel}.xml").read_text()
+    lines.append(f"export const PANEL = {json.dumps(panel)};")
+    lines.append(f"export const PANEL_XML = {json.dumps(text)};")
+    lines.append('export const HISTORY = "io.github.bhagyajitjagdev.Netglance.History1";')
     (out / "dbus.js").write_text("\n".join(lines) + "\n")
 
     template = (SRC / "stylesheet.css.in").read_text()
