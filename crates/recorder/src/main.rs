@@ -216,30 +216,33 @@ fn run() -> ExitCode {
         );
     };
     let _lock = match Lock::take(&saving::lock_path(&data)) {
-        Ok(lock) => lock,
+        Ok(lock) => Some(lock),
         Err(e @ LockError::Held(_)) => {
             log::warning(&format!("{e}; this copy exits"));
             return ExitCode::from(saving::ALREADY_RUNNING);
         }
-        Err(LockError::Io(e)) => return fail("cannot take the lock", &e),
+        // Most likely an unwritable folder, where nothing can be written
+        // anyway; the bus name still keeps a second recorder out.
+        Err(LockError::Io(e)) => {
+            log::warning(&format!("cannot take the lock ({e}); going on without it"));
+            None
+        }
     };
     if let Err(e) = saving::make_private_dir(&data) {
-        return fail(&format!("cannot create {}", data.display()), &e);
+        log::error(&format!("cannot create {}: {e}", data.display()));
     }
     let path = data.join(saving::HISTORY_FILE);
-    let store = match Store::open(&path) {
-        Ok(store) => store,
-        Err(e) => return fail(&format!("cannot open {}", path.display()), &e),
-    };
+    let opened = Store::open(&path);
     let source = match sources::open() {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
     let tz = source.zone();
-    let mut service = match Service::start(source, store, tz) {
+    let mut service = match Service::start(source, opened, tz) {
         Ok(service) => service,
-        Err(e) => return fail(&format!("cannot read {}", path.display()), &e),
+        Err(e) => return fail("cannot keep counts even in memory", &e),
     };
+    service.set_reopen(path.clone());
     service.set_backup_dir(data.join("backup"));
     let shared = bus::shared(service);
     let context = glib::MainContext::default();

@@ -37,6 +37,8 @@ pub enum QueryError {
     Invalid(String),
     Store(store::Error),
     Backup(std::io::Error),
+    /// The history cannot be used now.
+    Unavailable(String),
 }
 
 impl std::fmt::Display for QueryError {
@@ -47,6 +49,7 @@ impl std::fmt::Display for QueryError {
             QueryError::Backup(e) => {
                 write!(f, "no backup could be made, so nothing was cleared: {e}")
             }
+            QueryError::Unavailable(why) => write!(f, "{why}"),
         }
     }
 }
@@ -151,7 +154,12 @@ fn event_row(ts: i64, event: &Event) -> EventRow {
 pub struct Service {
     source: Box<dyn Source>,
     live: Live,
+    /// The history, or an in-memory stand-in while it cannot be used.
     store: Store,
+    /// `store` is the real history.
+    persistent: bool,
+    /// Where the real history is, to try again while it cannot be used.
+    reopen: Option<PathBuf>,
     /// Events since the last commit.
     events: Vec<EventRow>,
     commit_every: Duration,
@@ -191,24 +199,55 @@ impl Service {
     /// Starts from what the history saved, takes the first sample and
     /// writes the counter state at once, so even a crash in the first
     /// minute loses nothing.
+    ///
+    /// A history that cannot be opened (an unwritable folder, a damaged or
+    /// newer file) is never touched: counts are kept in memory, every query
+    /// still answers, `Health` says what is wrong, and the file is tried
+    /// again at each commit (see `set_reopen`). Fails only when not even
+    /// the in-memory stand-in can be made.
     pub fn start(
         source: Box<dyn Source>,
-        store: Store,
+        opened: Result<Store, store::Error>,
         tz: TimeZone,
-    ) -> Result<Self, netglance_core::store::Error> {
-        let first_run = !store.has_history()?;
-        let engine = Engine::new(source.boot_id(), store.saved()?, first_run);
+    ) -> Result<Self, store::Error> {
+        let read = opened.and_then(|store| {
+            let first_run = !store.has_history()?;
+            let saved = store.saved()?;
+            let newest = store.newest_bucket()?;
+            Ok((store, first_run, saved, newest))
+        });
+        let (store, persistent, health, first_run, saved, newest) = match read {
+            Ok((store, first_run, saved, newest)) => {
+                (store, true, Health::Ok, first_run, saved, newest)
+            }
+            Err(e) => {
+                log::error(&format!(
+                    "cannot use the history: {e}; counting in memory and trying again every interval"
+                ));
+                (
+                    Store::open_in_memory()?,
+                    false,
+                    e.health(),
+                    true,
+                    Vec::new(),
+                    None,
+                )
+            }
+        };
+        let engine = Engine::new(source.boot_id(), saved, first_run);
         let mut service = Self {
             source,
             live: Live::new(engine, tz),
             store,
+            persistent,
+            reopen: None,
             events: Vec::new(),
             commit_every: COMMIT_EVERY,
             committed_at: None,
             mono_ns: 0,
             utc_s: 0,
             read_failing: false,
-            health: Health::Ok,
+            health,
             changed_day: None,
             backup_dir: None,
             retention_days: -1,
@@ -218,7 +257,7 @@ impl Service {
             record_names: true,
             zone_checked_at: None,
         };
-        if let Some(newest) = service.store.newest_bucket()? {
+        if let Some(newest) = newest {
             service.live.set_latest(newest);
         }
         service.wake();
@@ -328,6 +367,11 @@ impl Service {
         if on && !was {
             self.note_networks();
         }
+    }
+
+    /// Where to open the history again while it cannot be used.
+    pub fn set_reopen(&mut self, path: PathBuf) {
+        self.reopen = Some(path);
     }
 
     pub fn set_backup_dir(&mut self, dir: PathBuf) {
@@ -504,6 +548,12 @@ impl Service {
     /// Deletes a scope's history from before a moment, after writing a
     /// backup; `all` here means every interface. Returns the rows deleted.
     pub fn clear_history(&mut self, scope: &str, before: i64) -> Result<usize, QueryError> {
+        if !self.persistent {
+            return Err(QueryError::Unavailable(format!(
+                "the history cannot be used now ({})",
+                self.health().key()
+            )));
+        }
         let names = match parse_scope(scope)? {
             Scope::All => None,
             Scope::One(name) => Some(vec![name]),
@@ -588,6 +638,26 @@ impl Service {
     /// Writes everything held in memory. On failure it is all kept, to try
     /// again at the next commit.
     pub fn commit(&mut self) -> bool {
+        if !self.persistent {
+            match self.reopen.as_deref().map(Store::open) {
+                Some(Ok(store)) => {
+                    if let Ok(Some(newest)) = store.newest_bucket() {
+                        self.live.set_latest(newest);
+                    }
+                    self.store = store;
+                    self.persistent = true;
+                }
+                Some(Err(e)) => {
+                    self.health = e.health();
+                    self.committed_at = Some(self.mono_ns);
+                    return false;
+                }
+                None => {
+                    self.committed_at = Some(self.mono_ns);
+                    return false;
+                }
+            }
+        }
         let ifaces: Vec<IfaceInfo> = self
             .source
             .known()
@@ -617,7 +687,7 @@ impl Service {
                 self.committed_at = Some(self.mono_ns);
                 self.changed_day = self.today().map(day_key);
                 if self.health != Health::Ok {
-                    log::info("writing the history works again");
+                    log::info("the history can be written again");
                     self.health = Health::Ok;
                 }
                 true
@@ -656,7 +726,7 @@ mod tests {
     fn start(root: &FakeRoot) -> Service {
         let store = Store::open(&root.0.join("history.sqlite3")).expect("store");
         let source = Sources::open(&root.0).expect("sources");
-        Service::start(Box::new(source), store, TimeZone::UTC).expect("start")
+        Service::start(Box::new(source), Ok(store), TimeZone::UTC).expect("start")
     }
 
     #[test]
@@ -755,6 +825,58 @@ mod tests {
             [("u-1".to_owned(), None)],
             "not stored again"
         );
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_written_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true);
+        root.counters(&[("eth0", 0, 0)]);
+        let data = root.0.join("data");
+        std::fs::create_dir(&data).expect("dir");
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let path = data.join("history.sqlite3");
+        let source = Sources::open(&root.0).expect("sources");
+        let mut service =
+            Service::start(Box::new(source), Store::open(&path), TimeZone::UTC).expect("start");
+        service.set_reopen(path.clone());
+        assert_eq!(service.health(), Health::ReadOnly);
+
+        // Still counting, and still answering.
+        root.counters(&[("eth0", 4000, 40)]);
+        service.wake();
+        let today = service.daily("all", 1).expect("daily");
+        assert_eq!((today[0].1, today[0].2), (4000, 40));
+        assert!(!service.commit());
+        assert_eq!(service.health(), Health::ReadOnly);
+
+        // The folder can be written again: the held bytes go in.
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(service.commit());
+        assert_eq!(service.health(), Health::Ok);
+        let written = Store::open(&path).expect("open");
+        assert_eq!(totals(&written), Counters { rx: 4000, tx: 40 });
+    }
+
+    #[test]
+    fn a_damaged_history_is_left_as_it_is() {
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true);
+        root.counters(&[("eth0", 0, 0)]);
+        let path = root.0.join("history.sqlite3");
+        let damaged = b"SQLite format 3\0 but cut short".to_vec();
+        std::fs::write(&path, &damaged).expect("write");
+        let source = Sources::open(&root.0).expect("sources");
+        let mut service =
+            Service::start(Box::new(source), Store::open(&path), TimeZone::UTC).expect("start");
+        service.set_reopen(path.clone());
+        assert_eq!(service.health(), Health::Damaged);
+        root.counters(&[("eth0", 500, 5)]);
+        service.wake();
+        assert!(!service.commit());
+        assert_eq!(std::fs::read(&path).expect("read"), damaged, "untouched");
+        assert!(service.clear_history("all", 0).is_err(), "nothing to clear");
     }
 
     #[test]

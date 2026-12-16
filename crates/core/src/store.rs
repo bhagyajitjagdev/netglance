@@ -887,6 +887,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn failures_say_what_is_wrong() {
+        use crate::contract::Health;
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Folder::new();
+        // A folder that cannot be written.
+        let locked = folder.0.join("locked");
+        std::fs::create_dir(&locked).expect("dir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let err = Store::open(&locked.join("history.sqlite3"))
+            .err()
+            .expect("refused");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert_eq!(err.health(), Health::ReadOnly, "{err}");
+        // A file cut short.
+        let cut = folder.0.join("cut.sqlite3");
+        std::fs::write(&cut, b"SQLite format 3\0 and then nothing").expect("write");
+        let err = Store::open(&cut).err().expect("refused");
+        assert_eq!(err.health(), Health::Damaged, "{err}");
+        // Written by a newer Netglance.
+        let newer = Error::NewerSchema { found: 2, known: 1 };
+        assert_eq!(newer.health(), Health::NewerHistory);
+    }
+
+    #[test]
     fn a_new_history_has_nothing_and_says_so() {
         let store = Store::open_in_memory().expect("open");
         assert!(!store.has_history().expect("history"));
