@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Head, with a hole for the eye: the inner circle runs the other way round, so no fill rule is needed. -->
+  <path d="M7.500,0.500 A3.500,3.500 0 1 0 7.500,7.500 A3.500,3.500 0 1 0 7.500,0.500 Z M9,2 A1,1 0 1 1 9,4 A1,1 0 1 1 9,2 Z" fill="#000000"/>
+  <!-- Bill. -->
+  <path d="M10.600,2.300 L15.800,4.900 L10.700,5.900 Z" fill="#000000"/>
+  <!-- Body, below a gap for the white collar, and the tail. -->
+  <path d="M3.300,7.300 C2,8.800 1.800,11 2.600,13 H8.300 C9.700,11.700 9.900,9.900 9.300,8.500 C7.300,9.200 5,8.800 3.300,7.300 Z" fill="#000000"/>
+  <path d="M2.800,12 L0.400,15 Q1,16 2,15.600 L4.800,13 Z" fill="#000000"/>
+  <!-- Perch. -->
+  <rect x="0.500" y="13" width="15" height="2" rx="1" fill="#000000"/>
+</svg>

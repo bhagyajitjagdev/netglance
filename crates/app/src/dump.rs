@@ -76,6 +76,12 @@ pub fn run(surface: &str, out: &Path) -> glib::ExitCode {
         adw::ColorScheme::ForceDark
     });
     crate::app::load_css();
+    // The app's icon from the source tree, so a dump does not depend on
+    // what is installed on this machine.
+    if let Some(display) = gdk::Display::default() {
+        gtk::IconTheme::for_display(&display)
+            .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
+    }
     // Dialogs slide in; a dump wants them in place.
     if let Some(s) = gtk::Settings::default() {
         s.set_gtk_enable_animations(false);

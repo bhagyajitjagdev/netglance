@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="grey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a5a3a0"/>
+      <stop offset="1" stop-color="#5e5c64"/>
+    </linearGradient>
+    <linearGradient id="yellow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f9f06b"/>
+      <stop offset="1" stop-color="#e5a50a"/>
+    </linearGradient>
+    <clipPath id="body"><ellipse cx="47" cy="77" rx="28" ry="34" transform="rotate(-22 47 77)"/></clipPath>
+    <clipPath id="perch"><rect x="6" y="106" width="116" height="12" rx="6"/></clipPath>
+  </defs>
+  <!-- The kingfisher in building-site colours, for development builds: grey and yellow, on a barrier for a perch. -->
+  <!-- The perch. -->
+  <rect x="6" y="106" width="116" height="12" rx="6" fill="#f8e45c"/>
+  <g clip-path="url(#perch)" fill="#241f31">
+    <path d="M2,118 L14,106 H26 L14,118 Z"/>
+    <path d="M26,118 L38,106 H50 L38,118 Z"/>
+    <path d="M50,118 L62,106 H74 L62,118 Z"/>
+    <path d="M74,118 L86,106 H98 L86,118 Z"/>
+    <path d="M98,118 L110,106 H122 L110,118 Z"/>
+  </g>
+  <!-- The tail. -->
+  <path d="M27,90 L46,104 L21,123.500 Q14,126 12.500,119 Z" fill="#4a4850"/>
+  <!-- Body. -->
+  <ellipse cx="47" cy="77" rx="28" ry="34" transform="rotate(-22 47 77)" fill="url(#yellow)"/>
+  <g clip-path="url(#body)">
+    <ellipse cx="30" cy="78" rx="27" ry="40" transform="rotate(-22 30 78)" fill="url(#grey)"/>
+    <ellipse cx="15" cy="76" rx="11" ry="34" transform="rotate(-22 15 76)" fill="#deddda"/>
+  </g>
+  <!-- Feet. -->
+  <rect x="51" y="103" width="5.500" height="9" rx="2.750" fill="#c88800"/>
+  <rect x="60" y="103" width="5.500" height="9" rx="2.750" fill="#c88800"/>
+  <!-- Bill. -->
+  <path d="M78,28 L125,43 Q126.500,45 125,46.500 L78,44 Z" fill="#3d3846"/>
+  <path d="M78,43 L125,45.500 Q126,46.500 124.500,47.500 L78,55 Z" fill="#e5a50a"/>
+  <!-- Head. -->
+  <circle cx="62" cy="40" r="24" fill="url(#grey)"/>
+  <g fill="#deddda" fill-opacity="0.8">
+    <circle cx="47" cy="30" r="1.500"/>
+    <circle cx="53" cy="23.500" r="1.500"/>
+    <circle cx="61" cy="20.500" r="1.500"/>
+    <circle cx="69" cy="22" r="1.500"/>
+    <circle cx="56" cy="30" r="1.500"/>
+    <circle cx="64" cy="27.500" r="1.500"/>
+    <circle cx="45" cy="38" r="1.500"/>
+  </g>
+  <path d="M39,49 C46,53 56,54 66,53 C74,52 80,53 84,56 C78,66 64,69 52,64 C45,61 40,56 39,49 Z" fill="#ffffff"/>
+  <ellipse cx="55" cy="45.500" rx="10.500" ry="6" transform="rotate(14 55 45.500)" fill="url(#yellow)"/>
+  <!-- Eye. -->
+  <circle cx="69" cy="35" r="5.200" fill="#241f31"/>
+  <circle cx="70.800" cy="33.200" r="1.700" fill="#ffffff"/>
+</svg>
