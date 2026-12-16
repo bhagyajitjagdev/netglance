@@ -177,7 +177,12 @@ pub struct Service {
     seen: std::collections::BTreeMap<String, NetworkInfo>,
     /// Whether network names are stored.
     record_names: bool,
+    /// Monotonic time of the last look at the time zone.
+    zone_checked_at: Option<u64>,
 }
+
+/// How often the time zone is looked at again.
+const ZONE_EVERY_NS: u64 = 60 * 1_000_000_000;
 
 /// How often old detail is pruned.
 const PRUNE_EVERY_NS: u64 = 86_400 * 1_000_000_000;
@@ -211,7 +216,11 @@ impl Service {
             devices: nm::Devices::new(),
             seen: std::collections::BTreeMap::new(),
             record_names: true,
+            zone_checked_at: None,
         };
+        if let Some(newest) = service.store.newest_bucket()? {
+            service.live.set_latest(newest);
+        }
         service.wake();
         service.commit();
         Ok(service)
@@ -325,8 +334,36 @@ impl Service {
         self.backup_dir = Some(dir);
     }
 
+    /// Writing problems first, then a clock too wrong to record by.
     pub fn health(&self) -> Health {
-        self.health
+        match self.health {
+            Health::Ok if self.live.clock_wrong() => Health::ClockUnsynced,
+            health => health,
+        }
+    }
+
+    /// The machine has resumed from sleep.
+    pub fn resumed(&mut self) {
+        self.live.resumed();
+    }
+
+    /// Looks at the time zone again, at most once a minute.
+    fn check_zone(&mut self) {
+        if self
+            .zone_checked_at
+            .is_some_and(|at| self.mono_ns.saturating_sub(at) < ZONE_EVERY_NS)
+        {
+            return;
+        }
+        self.zone_checked_at = Some(self.mono_ns);
+        let tz = self.source.zone();
+        if &tz != self.live.tz() {
+            log::info(&format!(
+                "the time zone is now {}",
+                tz.iana_name().unwrap_or("a new one")
+            ));
+            self.live.set_tz(tz);
+        }
     }
 
     /// The local day of the last write, once per write: for `HistoryChanged`.
@@ -544,6 +581,7 @@ impl Service {
             self.commit();
         }
         self.maybe_prune();
+        self.check_zone();
         Some(outcome)
     }
 

@@ -36,6 +36,9 @@ pub struct App {
     timer: Option<glib::SourceId>,
     /// The timer's interval now.
     interval: Duration,
+    /// Since when the machine is about to sleep: no sampling until it
+    /// resumes, so traffic from around the sleep never shows as a speed.
+    asleep_since: Option<std::time::Instant>,
 }
 
 pub type AppRef = Rc<RefCell<App>>;
@@ -108,6 +111,7 @@ pub fn start(
         health,
         timer: None,
         interval: Duration::ZERO,
+        asleep_since: None,
     }));
     if let Some(settings) = &settings {
         settings::keep(settings);
@@ -132,7 +136,7 @@ pub fn start(
         state.service.set_retention(v.retention_days);
         state.service.set_record_names(v.record_names);
     }
-    follow_networkmanager(&app);
+    follow_system_bus(&app);
     APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
     schedule(&app);
     app
@@ -207,9 +211,24 @@ fn send(app: &AppRef, bar: Option<crate::live::Bar>, changes: Changes) {
     announce(app, changes);
 }
 
+/// If no resume is announced within this, sampling starts again anyway: the
+/// sleep may have failed. (The monotonic clock stops during a real sleep.)
+const SLEEP_LIMIT: Duration = Duration::from_secs(60);
+
 fn tick(app: &AppRef) -> glib::ControlFlow {
-    let (bar, changes) = wake(app);
-    send(app, bar, changes);
+    let asleep = app.borrow().asleep_since;
+    match asleep {
+        Some(since) if since.elapsed() < SLEEP_LIMIT => {}
+        Some(_) => {
+            log::warning("no resume was announced after a sleep; sampling again");
+            app.borrow_mut().asleep_since = None;
+            bus::lock(&app.borrow().shared).service.resumed();
+        }
+        None => {
+            let (bar, changes) = wake(app);
+            send(app, bar, changes);
+        }
+    }
     let (want, now) = {
         let a = app.borrow();
         (a.wanted_interval(), a.interval)
@@ -271,26 +290,57 @@ fn on_setting(app: &AppRef, key: &str) {
     announce(app, changes);
 }
 
-/// Follows NetworkManager on the system bus, when there is one.
-fn follow_networkmanager(app: &AppRef) {
+/// Follows NetworkManager and logind on the system bus, when there is one.
+fn follow_system_bus(app: &AppRef) {
     let shared = app.borrow().shared.clone();
+    let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         let conn = match bus::system() {
             Ok(builder) => builder.build().await,
             Err(e) => Err(e),
         };
-        match conn {
-            Ok(conn) => {
-                crate::nm::follow(conn, |devices| {
-                    bus::lock(&shared).service.set_devices(devices);
-                })
-                .await;
+        let conn = match conn {
+            Ok(conn) => conn,
+            Err(e) => {
+                return log::info(&format!(
+                    "no system bus ({e}): recording by interface, without network names or a sleep inhibitor"
+                ));
             }
-            Err(e) => log::info(&format!(
-                "no system bus, so no network names: {e}; recording by interface"
-            )),
-        }
+        };
+        glib::spawn_future_local(crate::sleep::follow(conn.clone(), move |power| {
+            if let Some(app) = weak.upgrade() {
+                on_power(&app, power);
+            }
+        }));
+        crate::nm::follow(conn, |devices| {
+            bus::lock(&shared).service.set_devices(devices);
+        })
+        .await;
     });
+}
+
+/// logind's news. Runs, and writes, before the inhibitor is let go.
+fn on_power(app: &AppRef, power: crate::sleep::Power) {
+    use crate::sleep::Power;
+    match power {
+        Power::Sleeping | Power::ShuttingDown => {
+            if power == Power::Sleeping {
+                app.borrow_mut().asleep_since = Some(std::time::Instant::now());
+            }
+            let a = app.borrow();
+            let mut state = bus::lock(&a.shared);
+            state.service.wake();
+            if !state.service.commit() {
+                log::warning("could not save before sleep or shutdown");
+            }
+        }
+        Power::Resumed => {
+            app.borrow_mut().asleep_since = None;
+            bus::lock(&app.borrow().shared).service.resumed();
+            tick_now(app);
+        }
+        Power::ShutdownCancelled => {}
+    }
 }
 
 /// A last sample and a last write. Returns whether everything was saved.

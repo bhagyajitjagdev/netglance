@@ -103,6 +103,13 @@ pub struct Outcome {
 /// The live buffer keeps this many seconds.
 pub const RECENT_SECONDS: i64 = 600;
 
+/// No wall clock before this is believed (2026-01-01 UTC): a machine whose
+/// clock battery died wakes up in 1970 or 2000.
+pub const CLOCK_FLOOR: i64 = 1_767_225_600;
+
+/// A clock this far behind the newest time already recorded is wrong too.
+pub const CLOCK_BACK_LIMIT: i64 = 86_400;
+
 /// Bytes that make a speed, gathered into one wall-clock second.
 #[derive(Debug, Clone, PartialEq)]
 struct Second {
@@ -202,6 +209,13 @@ pub struct Live {
     tx_auto: AutoUnit,
     /// The connection each interface is on now, by UUID.
     networks: BTreeMap<String, String>,
+    /// Bytes counted while the clock was plainly wrong, kept without a time
+    /// until it is right again.
+    held: BTreeMap<Slot, Counters>,
+    /// The newest wall-clock time believed so far.
+    latest: i64,
+    /// The next sample gives no speed: the machine has just resumed.
+    skip_speed: bool,
 }
 
 impl Live {
@@ -218,7 +232,34 @@ impl Live {
             rx_auto: AutoUnit::new(),
             tx_auto: AutoUnit::new(),
             networks: BTreeMap::new(),
+            held: BTreeMap::new(),
+            latest: CLOCK_FLOOR,
+            skip_speed: false,
         }
+    }
+
+    /// The newest time the history holds, so a clock far behind it is caught.
+    pub fn set_latest(&mut self, utc_s: i64) {
+        self.latest = self.latest.max(utc_s);
+    }
+
+    /// Whether bytes are being held because the clock is wrong.
+    pub fn clock_wrong(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    fn believable(&self, utc_s: i64) -> bool {
+        utc_s >= CLOCK_FLOOR && utc_s >= self.latest - CLOCK_BACK_LIMIT
+    }
+
+    pub fn set_tz(&mut self, tz: TimeZone) {
+        self.tz = tz;
+    }
+
+    /// The machine has resumed: the next sample gives no speed, whatever
+    /// the clocks say, so the bytes of the sleep never show as a spike.
+    pub fn resumed(&mut self) {
+        self.skip_speed = true;
     }
 
     /// Which connection each interface is on from now: interface name to
@@ -305,18 +346,37 @@ impl Live {
             self.all = self.membership.all_of(known.iter().map(|k| &k.iface));
         }
         let step = self.engine.step(sample.clock, &sample.readings);
+        let resumed = std::mem::take(&mut self.skip_speed);
         let utc_s = sample.utc_ms.div_euclid(1000);
-        if let Some(day) = local_date(utc_s, &self.tz).map(day_key) {
-            for c in &step.changes {
-                let network = self.networks.get(&c.name).cloned();
-                self.pending
-                    .add(utc_s, &day, &Slot::new(c.name.clone(), network), c.bytes);
+        let slots = step.changes.iter().map(|c| {
+            let network = self.networks.get(&c.name).cloned();
+            (Slot::new(c.name.clone(), network), c.bytes)
+        });
+        let day = local_date(utc_s, &self.tz).map(day_key);
+        match day {
+            Some(day) if self.believable(utc_s) => {
+                self.latest = self.latest.max(utc_s);
+                // Bytes held while the clock was wrong belong to now.
+                let held = std::mem::take(&mut self.held);
+                for (slot, bytes) in held.into_iter().chain(slots.collect::<Vec<_>>()) {
+                    self.pending.add(utc_s, &day, &slot, bytes);
+                }
+            }
+            _ => {
+                for (slot, bytes) in slots.collect::<Vec<_>>() {
+                    if bytes != Counters::default() {
+                        let sum = self.held.entry(slot).or_default();
+                        sum.rx = sum.rx.saturating_add(bytes.rx);
+                        sum.tx = sum.tx.saturating_add(bytes.tx);
+                    }
+                }
             }
         }
-        if let Some(elapsed) = step.elapsed {
+        if let Some(elapsed) = step.elapsed.filter(|_| !resumed) {
             self.recent.push(sample.utc_ms, elapsed, &step.changes);
         }
-        let bar = scope::speed(&step, &self.scope, &self.all).map(|speed| {
+        let speed = scope::speed(&step, &self.scope, &self.all).filter(|_| !resumed);
+        let bar = speed.map(|speed| {
             let elapsed = step.elapsed.unwrap_or(0.0);
             let family = self.display.family;
             let (rx, tx) = match self.display.unit {
@@ -562,6 +622,54 @@ mod tests {
         // 2500 bytes in over 1.9 seconds of measurement, 30 out.
         assert_eq!((last.1, last.2), (1316, 16));
         assert_eq!(live.recent.len(), 600);
+    }
+
+    #[test]
+    fn bytes_wait_while_the_clock_is_wrong() {
+        fn sample(live: &mut Live, known: &Known, ms: u64, utc_ms: i64, rx: u64) {
+            let mut s = at(ms, 0, rx, 0);
+            s.utc_ms = utc_ms;
+            live.step(&s, &[known]);
+        }
+        let known = wifi();
+        let mut live = live();
+        // A dead clock battery: 1 January 2000.
+        sample(&mut live, &known, 0, 946_684_800_000, 0);
+        sample(&mut live, &known, 1000, 946_684_801_000, 7_000);
+        sample(&mut live, &known, 2000, 946_684_802_000, 9_000);
+        assert!(live.clock_wrong());
+        assert!(live.pending().is_empty(), "nothing is given a wrong time");
+        // The clock is set: the held bytes land now, with the new ones.
+        let now = 1_797_409_800_000;
+        sample(&mut live, &known, 3000, now, 10_000);
+        assert!(!live.clock_wrong());
+        let day: Vec<_> = live.pending().days.iter().collect();
+        assert_eq!(day.len(), 1);
+        assert_eq!(day[0].0.0, "2026-12-16");
+        assert_eq!(day[0].1.rx, 10_000);
+        // A jump far back from there is wrong too.
+        sample(&mut live, &known, 4000, now - 3 * 86_400_000, 12_000);
+        assert!(live.clock_wrong());
+    }
+
+    #[test]
+    fn the_sample_after_a_resume_gives_no_speed() {
+        let known = wifi();
+        let mut live = live();
+        live.step(&at(0, 0, 0, 0), &[&known]);
+        live.step(&at(1000, 0, 1000, 0), &[&known]);
+        live.resumed();
+        // The clocks did not catch it (a short sleep), the signal did.
+        let after = live.step(&at(2000, 0, 900_000_000, 0), &[&known]);
+        assert!(after.bar.is_none());
+        let next = live.step(&at(3000, 0, 900_001_000, 0), &[&known]);
+        assert_eq!(next.bar.expect("bar").rx_bps, 1000);
+        let total: u64 = live.pending().days.values().map(|c| c.rx).sum();
+        assert_eq!(total, 900_001_000, "the bytes are kept");
+        assert!(
+            live.recent(60).iter().all(|p| p.1 <= 1000),
+            "no spike in the buffer"
+        );
     }
 
     #[test]

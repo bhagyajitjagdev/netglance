@@ -7,6 +7,7 @@
 //! - `service`: the running recorder without its main loop: samples and commits.
 //! - `saving`: where the history lives, and the one-writer lock.
 //! - `settings`: the GSettings keys the recorder follows.
+//! - `sleep`: logind's sleep and shutdown, with a delay inhibitor.
 //! - `bus`: the D-Bus interfaces.
 //! - `daemon`: the main thread's timer, settings and signals.
 //! - `log`: messages for the journal.
@@ -20,5 +21,6 @@ pub mod nm;
 pub mod saving;
 pub mod service;
 pub mod settings;
+pub mod sleep;
 pub mod sources;
 pub mod trace;

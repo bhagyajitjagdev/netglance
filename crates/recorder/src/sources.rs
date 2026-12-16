@@ -93,6 +93,33 @@ pub trait Source: Send {
     fn paced(&self) -> bool;
     /// Whether an interface is up now.
     fn is_up(&self, name: &str) -> bool;
+    /// The local time zone now.
+    fn zone(&self) -> jiff::tz::TimeZone {
+        zone(Path::new("/"))
+    }
+}
+
+/// The local time zone: `TZ` when set, otherwise `ROOT/etc/localtime`, read
+/// afresh on each call (jiff's own cache keeps the old zone for minutes).
+pub fn zone(root: &Path) -> jiff::tz::TimeZone {
+    use jiff::tz::TimeZone;
+    if std::env::var_os("TZ").is_some_and(|v| !v.is_empty()) {
+        return TimeZone::system();
+    }
+    let path = root.join("etc/localtime");
+    let name = std::fs::read_link(&path)
+        .ok()
+        .and_then(|target| {
+            let target = target.to_string_lossy().into_owned();
+            target
+                .split_once("zoneinfo/")
+                .map(|(_, name)| name.to_owned())
+        })
+        .unwrap_or_else(|| "Local".to_owned());
+    std::fs::read(&path)
+        .ok()
+        .and_then(|data| TimeZone::tzif(&name, &data).ok())
+        .unwrap_or_else(TimeZone::system)
 }
 
 /// The trace named by `NETGLANCE_TRACE` when it is set, otherwise the kernel
@@ -238,6 +265,10 @@ impl Source for Sources {
     fn is_up(&self, name: &str) -> bool {
         interfaces::is_up(&self.root, name)
     }
+
+    fn zone(&self) -> jiff::tz::TimeZone {
+        zone(&self.root)
+    }
 }
 
 #[cfg(test)]
@@ -335,6 +366,26 @@ pub(crate) mod tests {
         let b = clock();
         assert!(b.mono_ns >= a.mono_ns);
         assert!(a.boot_ns >= a.mono_ns);
+    }
+
+    #[test]
+    fn the_zone_comes_from_the_roots_localtime() {
+        let root = FakeRoot::new();
+        fs::create_dir_all(root.0.join("etc")).expect("etc");
+        let local = root.0.join("etc/localtime");
+        // Not every machine has the zone files; nothing to check without them.
+        let Ok(kolkata) = fs::canonicalize("/usr/share/zoneinfo/Asia/Kolkata") else {
+            return;
+        };
+        symlink(&kolkata, &local).expect("link");
+        if std::env::var_os("TZ").is_some() {
+            return; // TZ wins, as it should
+        }
+        let tz = zone(&root.0);
+        assert_eq!(tz.iana_name(), Some("Asia/Kolkata"));
+        fs::remove_file(&local).expect("unlink");
+        symlink("/usr/share/zoneinfo/Asia/Kathmandu", &local).expect("link");
+        assert_eq!(zone(&root.0).iana_name(), Some("Asia/Kathmandu"));
     }
 
     #[test]

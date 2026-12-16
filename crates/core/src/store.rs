@@ -485,6 +485,14 @@ impl Store {
         Ok(forgotten)
     }
 
+    /// The start of the newest 5-minute row, if any: a clock far behind it
+    /// is wrong.
+    pub fn newest_bucket(&self) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT max(ts) FROM bucket", [], |r| r.get(0))?)
+    }
+
     /// The stored networks: UUID and name, if kept.
     pub fn networks(&self) -> Result<Vec<(String, Option<String>)>, Error> {
         let mut stmt = self
@@ -1013,6 +1021,24 @@ pub(crate) mod tests {
         assert!(store.daily_rows().expect("days").is_empty());
         assert!(store.bucket_rows().expect("buckets").is_empty());
         assert_eq!(store.events().expect("events").len(), 2);
+    }
+
+    #[test]
+    fn the_newest_bucket_is_known() {
+        let mut store = Store::open_in_memory().expect("open");
+        assert_eq!(store.newest_bucket().expect("newest"), None);
+        let mut pending = Pending::default();
+        for ts in [1_800_000_000, 1_800_000_900] {
+            pending.add(ts, "d", &Slot::new("eth0", None), Counters { rx: 1, tx: 1 });
+        }
+        store
+            .commit(&Batch {
+                now: 1,
+                pending: Some(&pending),
+                ..Default::default()
+            })
+            .expect("commit");
+        assert_eq!(store.newest_bucket().expect("newest"), Some(1_800_000_900));
     }
 
     #[test]

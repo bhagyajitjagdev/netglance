@@ -235,7 +235,8 @@ fn run() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
-    let mut service = match Service::start(source, store, TimeZone::system()) {
+    let tz = source.zone();
+    let mut service = match Service::start(source, store, tz) {
         Ok(service) => service,
         Err(e) => return fail(&format!("cannot read {}", path.display()), &e),
     };
