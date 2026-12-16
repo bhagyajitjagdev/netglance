@@ -1,0 +1,13 @@
+[package]
+name = "netglance-core"
+description = "Netglance's display-free core: counters, speeds, units, history store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

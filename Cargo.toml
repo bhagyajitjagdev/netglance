@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/recorder", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+repository = "https://github.com/bhagyajitjagdev/netglance"
+
+[workspace.dependencies]
+netglance-core = { path = "crates/core" }
+# Minimum runtime versions are enforced here: never enable a newer feature.
+# gnome_50 means GTK 4.22; v1_9 means libadwaita 1.9 (Fedora 44).
+gtk = { package = "gtk4", version = "0.11", features = ["gnome_50"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+
+[workspace.lints.cargo]
+# Dependencies are fixed in Phase 0, ahead of their first use in Phases 1 and 2.
+# Set this to "deny" when Phase 2 ends, so a dependency nothing uses fails the gate.
+unused_dependencies = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Rule 7 of the build plan: bad input becomes a Health state, not a panic.
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

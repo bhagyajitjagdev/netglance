@@ -1,0 +1,18 @@
+[package]
+name = "netglance-recorder"
+description = "Records network usage in the background and serves it over D-Bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "netglance-recorder"
+path = "src/main.rs"
+
+[dependencies]
+netglance-core.workspace = true
+
+[lints]
+workspace = true
