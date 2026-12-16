@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate dev-install dev-uninstall
+.PHONY: build gate ui-dump dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -42,6 +42,11 @@ build:
 # Run after every task: format check, clippy with warnings as errors, tests.
 gate:
 	cd "$(ROOT)" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+
+# Renders every surface with fixture data into target/ui-dump/, inside a
+# private headless compositor (nothing appears on the desktop).
+ui-dump: build
+	"$(ROOT)/tools/headless.sh" "$(DEVEL_BIN)" --dump-ui test "$(ROOT)/target/ui-dump/test.png"
 
 # Installs the development build's desktop file, settings schema, recorder
 # unit (not enabled) with its D-Bus activation file, and the Shell extension,
