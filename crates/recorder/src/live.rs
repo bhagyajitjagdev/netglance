@@ -200,6 +200,8 @@ pub struct Live {
     display: Display,
     rx_auto: AutoUnit,
     tx_auto: AutoUnit,
+    /// The connection each interface is on now, by UUID.
+    networks: BTreeMap<String, String>,
 }
 
 impl Live {
@@ -215,7 +217,14 @@ impl Live {
             display: Display::default(),
             rx_auto: AutoUnit::new(),
             tx_auto: AutoUnit::new(),
+            networks: BTreeMap::new(),
         }
+    }
+
+    /// Which connection each interface is on from now: interface name to
+    /// connection UUID. Bytes are recorded under it.
+    pub fn set_networks(&mut self, networks: BTreeMap<String, String>) {
+        self.networks = networks;
     }
 
     /// Bytes counted and not written yet.
@@ -299,8 +308,9 @@ impl Live {
         let utc_s = sample.utc_ms.div_euclid(1000);
         if let Some(day) = local_date(utc_s, &self.tz).map(day_key) {
             for c in &step.changes {
+                let network = self.networks.get(&c.name).cloned();
                 self.pending
-                    .add(utc_s, &day, &Slot::new(c.name.clone(), None), c.bytes);
+                    .add(utc_s, &day, &Slot::new(c.name.clone(), network), c.bytes);
             }
         }
         if let Some(elapsed) = step.elapsed {

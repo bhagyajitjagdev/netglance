@@ -39,39 +39,43 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A builder for the session bus, connected here when the bus is a Unix
-/// socket. zbus would connect it on the `blocking` crate's thread pool,
-/// whose idle thread then wakes twice a second for the rest of the run
-/// (blocking 1.7): more than the recorder itself does while unwatched.
-pub fn session() -> zbus::Result<zbus::connection::Builder<'static>> {
+/// Connects a Unix-socket address here rather than in zbus. zbus would
+/// connect it on the `blocking` crate's thread pool, whose idle thread then
+/// wakes twice a second for the rest of the run (blocking 1.7): more than
+/// the recorder itself does while unwatched. `None` for other transports.
+fn unix_builder(
+    address: &zbus::Address,
+) -> Option<zbus::Result<zbus::connection::Builder<'static>>> {
     use std::os::unix::net::UnixStream;
     use zbus::address::transport::{Transport, UnixSocket};
 
-    let address = zbus::Address::session()?;
-    let stream = match address.transport() {
-        Transport::Unix(unix) => match unix.path() {
-            UnixSocket::File(path) => Some(UnixStream::connect(path)),
-            UnixSocket::Abstract(name) => {
-                use std::os::linux::net::SocketAddrExt;
-                Some(
-                    std::os::unix::net::SocketAddr::from_abstract_name(name.as_encoded_bytes())
-                        .and_then(|addr| UnixStream::connect_addr(&addr)),
-                )
-            }
-            _ => None,
-        },
-        _ => None,
+    let Transport::Unix(unix) = address.transport() else {
+        return None;
     };
-    match stream {
-        Some(stream) => {
-            let stream = stream.map_err(|e| zbus::Error::InputOutput(Arc::new(e)))?;
-            stream
-                .set_nonblocking(true)
-                .map_err(|e| zbus::Error::InputOutput(Arc::new(e)))?;
-            Ok(zbus::connection::Builder::async_io_unix_stream(stream))
+    let stream = match unix.path() {
+        UnixSocket::File(path) => UnixStream::connect(path),
+        UnixSocket::Abstract(name) => {
+            use std::os::linux::net::SocketAddrExt;
+            std::os::unix::net::SocketAddr::from_abstract_name(name.as_encoded_bytes())
+                .and_then(|addr| UnixStream::connect_addr(&addr))
         }
-        None => zbus::connection::Builder::session(),
-    }
+        _ => return None,
+    };
+    let io = |e| zbus::Error::InputOutput(Arc::new(e));
+    Some(stream.map_err(io).and_then(|stream| {
+        stream.set_nonblocking(true).map_err(io)?;
+        Ok(zbus::connection::Builder::async_io_unix_stream(stream))
+    }))
+}
+
+/// A builder for the session bus.
+pub fn session() -> zbus::Result<zbus::connection::Builder<'static>> {
+    unix_builder(&zbus::Address::session()?).unwrap_or_else(zbus::connection::Builder::session)
+}
+
+/// A builder for the system bus (NetworkManager, logind).
+pub fn system() -> zbus::Result<zbus::connection::Builder<'static>> {
+    unix_builder(&zbus::Address::system()?).unwrap_or_else(zbus::connection::Builder::system)
 }
 
 /// The picker's label for "All", as the card's menu writes it.
@@ -87,6 +91,19 @@ fn rank(kind: Kind, role: Role) -> (u8, u8) {
         _ => 4,
     };
     (u8::from(role != Role::Counted), kind)
+}
+
+/// The second line under an interface in the picker: the connection's
+/// name, "Not connected", or, without NetworkManager, the kernel's name,
+/// which tells two adapters of one kind apart.
+pub fn detail(iface: &str, devices: &crate::nm::Devices) -> String {
+    match devices.get(iface) {
+        Some(crate::nm::Device {
+            network: Some(network),
+        }) => network.name.clone(),
+        Some(_) => "Not connected".to_owned(),
+        None => iface.to_owned(),
+    }
 }
 
 /// The network picker: id, label, detail, kind. "All" first, then every
@@ -110,13 +127,12 @@ pub fn sources(service: &Service) -> Vec<(String, String, String, String)> {
         String::new(),
         "all".to_owned(),
     )];
-    // Until NetworkManager names the connection (task 2.8), the detail is
-    // the kernel's name, which tells two adapters of one kind apart.
+    let devices = service.devices();
     list.extend(known.into_iter().map(|i| {
         (
             format!("iface:{}", i.name),
             i.label().to_owned(),
-            i.name.clone(),
+            detail(&i.name, devices),
             i.kind.key().to_owned(),
         )
     }));

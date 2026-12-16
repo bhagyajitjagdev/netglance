@@ -147,7 +147,12 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     pub fn start(scratch: &Scratch) -> Self {
-        let dir = scratch.0.join("bus");
+        Self::named(scratch, "bus")
+    }
+
+    /// Another private bus in its own folder, such as a stand-in system bus.
+    pub fn named(scratch: &Scratch, name: &str) -> Self {
+        let dir = scratch.0.join(name);
         std::fs::create_dir_all(&dir).expect("bus dir");
         std::fs::write(
             dir.join("bus.conf"),
@@ -245,6 +250,12 @@ pub fn command(s: &Scratch, bus: Option<&PrivateBus>) -> Command {
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             bus.map_or("unix:path=/nonexistent".to_owned(), |b| b.address.clone()),
+        )
+        // Never the real system bus either: no NetworkManager, no logind,
+        // unless a test gives a private system bus (`DBUS_SYSTEM_BUS_ADDRESS`).
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "unix:path=/nonexistent-system-bus",
         )
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

@@ -130,7 +130,9 @@ pub fn start(
         state.service.set_membership(v.membership.clone());
         state.service.set_commit_every(v.commit_every);
         state.service.set_retention(v.retention_days);
+        state.service.set_record_names(v.record_names);
     }
+    follow_networkmanager(&app);
     APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
     schedule(&app);
     app
@@ -257,6 +259,7 @@ fn on_setting(app: &AppRef, key: &str) {
             }
             keys::COMMIT_INTERVAL_S => state.service.set_commit_every(v.commit_every),
             keys::DETAIL_RETENTION_DAYS => state.service.set_retention(v.retention_days),
+            keys::RECORD_NETWORK_NAMES => state.service.set_record_names(v.record_names),
             _ => {}
         }
         drop(state);
@@ -266,6 +269,28 @@ fn on_setting(app: &AppRef, key: &str) {
         reschedule(app);
     }
     announce(app, changes);
+}
+
+/// Follows NetworkManager on the system bus, when there is one.
+fn follow_networkmanager(app: &AppRef) {
+    let shared = app.borrow().shared.clone();
+    glib::spawn_future_local(async move {
+        let conn = match bus::system() {
+            Ok(builder) => builder.build().await,
+            Err(e) => Err(e),
+        };
+        match conn {
+            Ok(conn) => {
+                crate::nm::follow(conn, |devices| {
+                    bus::lock(&shared).service.set_devices(devices);
+                })
+                .await;
+            }
+            Err(e) => log::info(&format!(
+                "no system bus, so no network names: {e}; recording by interface"
+            )),
+        }
+    });
 }
 
 /// A last sample and a last write. Returns whether everything was saved.

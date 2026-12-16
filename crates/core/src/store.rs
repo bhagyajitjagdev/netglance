@@ -469,6 +469,31 @@ impl Store {
         Ok(deleted)
     }
 
+    /// Removes every stored network name, for when the user turns off
+    /// storing them. The networks stay, without names, so the history still
+    /// tells them apart.
+    pub fn forget_network_names(&mut self, now: i64) -> Result<usize, Error> {
+        let tx = self.conn.transaction()?;
+        let forgotten = tx.execute("UPDATE network SET name = NULL WHERE name IS NOT NULL", [])?;
+        if forgotten > 0 {
+            tx.execute(
+                "INSERT INTO event (ts, kind, iface, detail) VALUES (?1, 'forget-names', NULL, ?2)",
+                params![now, format!("{forgotten} network names removed")],
+            )?;
+        }
+        tx.commit()?;
+        Ok(forgotten)
+    }
+
+    /// The stored networks: UUID and name, if kept.
+    pub fn networks(&self) -> Result<Vec<(String, Option<String>)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT uuid, name FROM network ORDER BY uuid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Writes a consistent copy to `path`, which must not exist yet. Unlike
     /// copying the file, this includes commits still in the write-ahead log.
     pub fn backup(&self, path: &Path) -> Result<(), Error> {
@@ -988,6 +1013,35 @@ pub(crate) mod tests {
         assert!(store.daily_rows().expect("days").is_empty());
         assert!(store.bucket_rows().expect("buckets").is_empty());
         assert_eq!(store.events().expect("events").len(), 2);
+    }
+
+    #[test]
+    fn network_names_can_be_forgotten() {
+        let mut store = Store::open_in_memory().expect("open");
+        let networks = [NetworkInfo {
+            uuid: "u-1".into(),
+            name: Some("Home".into()),
+            kind: Some("802-11-wireless".into()),
+            metered: Some(false),
+        }];
+        store
+            .commit(&Batch {
+                now: 1,
+                networks: &networks,
+                ..Default::default()
+            })
+            .expect("commit");
+        assert_eq!(
+            store.networks().expect("networks"),
+            [("u-1".to_owned(), Some("Home".to_owned()))]
+        );
+        assert_eq!(store.forget_network_names(2).expect("forget"), 1);
+        assert_eq!(
+            store.networks().expect("networks"),
+            [("u-1".to_owned(), None)]
+        );
+        assert_eq!(store.forget_network_names(3).expect("again"), 0);
+        assert_eq!(store.events().expect("events").len(), 1);
     }
 
     #[test]

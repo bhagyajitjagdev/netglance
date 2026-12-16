@@ -23,6 +23,7 @@ use netglance_recorder::bus::{self, History, Panel};
 use netglance_recorder::daemon;
 use netglance_recorder::live::{Live, Outcome};
 use netglance_recorder::log;
+use netglance_recorder::nm;
 use netglance_recorder::saving::{self, Lock, LockError};
 use netglance_recorder::service::Service;
 use netglance_recorder::settings;
@@ -71,13 +72,18 @@ fn role_key(role: Role) -> &'static str {
     }
 }
 
-fn interface_json(known: &Known, membership: &Membership) -> String {
+fn interface_json(known: &Known, membership: &Membership, devices: &nm::Devices) -> String {
     let i = &known.iface;
+    let network = devices
+        .get(&i.name)
+        .and_then(|d| d.network.as_ref())
+        .map_or_else(|| "null".to_owned(), |n| quote(&n.name));
     format!(
-        "{{\"name\": {}, \"label\": {}, \"kind\": {}, \"physical\": {}, \"usb\": {}, \"ifindex\": {}, \
+        "{{\"name\": {}, \"label\": {}, \"detail\": {}, \"network\": {network}, \"kind\": {}, \"physical\": {}, \"usb\": {}, \"ifindex\": {}, \
          \"link_bytes_per_sec\": {}, \"role\": {}, \"in_all\": {}}}",
         quote(&i.name),
         quote(i.label()),
+        quote(&bus::detail(&i.name, devices)),
         quote(i.kind.key()),
         i.physical,
         i.usb,
@@ -93,12 +99,23 @@ fn print_interfaces() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail("cannot read the network counters", &e),
     };
-    // The user's switches arrive with the settings (task 2.6).
-    let membership = Membership::default();
+    let membership = settings::open()
+        .map(|s| settings::read(&s).membership)
+        .unwrap_or_default();
+    // NetworkManager's names, when it answers.
+    let devices = glib::MainContext::default()
+        .block_on(async {
+            let conn = bus::system()?.build().await?;
+            nm::read(&conn).await
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("netglance-recorder: no names from NetworkManager: {e}");
+            nm::Devices::new()
+        });
     let rows: Vec<String> = source
         .known()
         .into_iter()
-        .map(|k| format!("  {}", interface_json(k, &membership)))
+        .map(|k| format!("  {}", interface_json(k, &membership, &devices)))
         .collect();
     println!("[\n{}\n]", rows.join(",\n"));
     ExitCode::SUCCESS

@@ -10,11 +10,13 @@
 //! - `bus`: the D-Bus interfaces.
 //! - `daemon`: the main thread's timer, settings and signals.
 //! - `log`: messages for the journal.
+//! - `nm`: NetworkManager's devices and connections, when it is there.
 
 pub mod bus;
 pub mod daemon;
 pub mod live;
 pub mod log;
+pub mod nm;
 pub mod saving;
 pub mod service;
 pub mod settings;

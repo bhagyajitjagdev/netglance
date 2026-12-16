@@ -14,10 +14,11 @@ use netglance_core::engine::{Engine, Event};
 use netglance_core::interfaces::Role;
 use netglance_core::queries::{self, Cover};
 use netglance_core::scope::{Membership, Scope};
-use netglance_core::store::{self, Batch, EventRow, IfaceInfo, Store};
+use netglance_core::store::{self, Batch, EventRow, IfaceInfo, NetworkInfo, Store};
 
 use crate::live::{Display, Live, Outcome};
 use crate::log;
+use crate::nm;
 use crate::sources::Source;
 
 /// Time between commits unless the settings say otherwise.
@@ -170,6 +171,12 @@ pub struct Service {
     retention_days: i32,
     /// Monotonic time of the last prune.
     pruned_at: Option<u64>,
+    /// What NetworkManager said last; empty without it.
+    devices: nm::Devices,
+    /// Networks seen since the last commit, to write with it.
+    seen: std::collections::BTreeMap<String, NetworkInfo>,
+    /// Whether network names are stored.
+    record_names: bool,
 }
 
 /// How often old detail is pruned.
@@ -201,6 +208,9 @@ impl Service {
             backup_dir: None,
             retention_days: -1,
             pruned_at: None,
+            devices: nm::Devices::new(),
+            seen: std::collections::BTreeMap::new(),
+            record_names: true,
         };
         service.wake();
         service.commit();
@@ -257,6 +267,57 @@ impl Service {
                 self.retention_days
             )),
             Err(e) => log::warning(&format!("cannot remove old detail: {e}")),
+        }
+    }
+
+    /// What NetworkManager says now. Bytes from here on are recorded under
+    /// each interface's connection.
+    pub fn set_devices(&mut self, devices: nm::Devices) {
+        let networks = devices
+            .iter()
+            .filter_map(|(iface, d)| Some((iface.clone(), d.network.as_ref()?.uuid.clone())))
+            .collect();
+        self.live.set_networks(networks);
+        self.devices = devices;
+        self.note_networks();
+    }
+
+    pub fn devices(&self) -> &nm::Devices {
+        &self.devices
+    }
+
+    /// Lists the current networks for the next commit, with their names
+    /// only when names are stored.
+    fn note_networks(&mut self) {
+        for network in self.devices.values().filter_map(|d| d.network.as_ref()) {
+            self.seen.insert(
+                network.uuid.clone(),
+                NetworkInfo {
+                    uuid: network.uuid.clone(),
+                    name: self.record_names.then(|| network.name.clone()),
+                    kind: Some(network.kind.clone()),
+                    metered: network.metered,
+                },
+            );
+        }
+    }
+
+    /// Whether network names are stored. Turning it off also removes the
+    /// names already stored.
+    pub fn set_record_names(&mut self, on: bool) {
+        let was = std::mem::replace(&mut self.record_names, on);
+        if was && !on {
+            for info in self.seen.values_mut() {
+                info.name = None;
+            }
+            match self.store.forget_network_names(self.utc_s) {
+                Ok(n) if n > 0 => log::info(&format!("removed {n} stored network names")),
+                Ok(_) => {}
+                Err(e) => log::warning(&format!("cannot remove the stored network names: {e}")),
+            }
+        }
+        if on && !was {
+            self.note_networks();
         }
     }
 
@@ -501,18 +562,20 @@ impl Service {
             })
             .collect();
         let state = self.live.snapshot();
+        let networks: Vec<NetworkInfo> = self.seen.values().cloned().collect();
         let batch = Batch {
             now: self.utc_s,
             pending: Some(self.live.pending()),
             state: &state,
             ifaces: &ifaces,
-            networks: &[],
+            networks: &networks,
             events: &self.events,
         };
         match self.store.commit(&batch) {
             Ok(()) => {
                 self.live.clear_pending();
                 self.events.clear();
+                self.seen.clear();
                 self.committed_at = Some(self.mono_ns);
                 self.changed_day = self.today().map(day_key);
                 if self.health != Health::Ok {
@@ -612,6 +675,48 @@ mod tests {
         service.commit();
         assert_eq!(totals(service.store()), Counters { rx: 100, tx: 10 });
         assert!(service.store().has_history().expect("history"));
+    }
+
+    #[test]
+    fn network_names_are_not_kept_once_turned_off() {
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true);
+        root.counters(&[("eth0", 0, 0)]);
+        let mut service = start(&root);
+        let devices = nm::Devices::from([(
+            "eth0".to_owned(),
+            nm::Device {
+                network: Some(nm::Network {
+                    uuid: "u-1".into(),
+                    name: "Home".into(),
+                    kind: "802-3-ethernet".into(),
+                    metered: None,
+                }),
+            },
+        )]);
+        let names = |s: &Service| s.store().networks().expect("networks");
+        service.set_devices(devices.clone());
+        root.counters(&[("eth0", 100, 1)]);
+        service.wake();
+        assert!(service.commit());
+        assert_eq!(
+            names(&service),
+            [("u-1".to_owned(), Some("Home".to_owned()))]
+        );
+        let rows = service.store().bucket_rows().expect("buckets");
+        assert_eq!(rows[0].network.as_deref(), Some("u-1"));
+
+        service.set_record_names(false);
+        assert_eq!(names(&service), [("u-1".to_owned(), None)], "erased");
+        service.set_devices(devices);
+        root.counters(&[("eth0", 200, 2)]);
+        service.wake();
+        assert!(service.commit());
+        assert_eq!(
+            names(&service),
+            [("u-1".to_owned(), None)],
+            "not stored again"
+        );
     }
 
     #[test]
