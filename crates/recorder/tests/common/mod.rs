@@ -137,8 +137,8 @@ impl Drop for Scratch {
     }
 }
 
-/// A private session bus: dbus-broker with no service folders, as
-/// `tools/headless.sh` starts it, so nothing is ever activated.
+/// A private session bus: dbus-daemon with no service folders, so nothing
+/// is ever activated, and nothing outside the test is reached.
 pub struct PrivateBus {
     dir: PathBuf,
     child: Child,
@@ -172,15 +172,16 @@ impl PrivateBus {
         )
         .expect("bus.conf");
         let socket = dir.join("bus.sock");
-        let child = Command::new("systemd-socket-activate")
-            .args(["-E", "XDG_RUNTIME_DIR", "-l"])
-            .arg(&socket)
-            .args(["dbus-broker-launch", "--scope", "user", "--config-file"])
-            .arg(dir.join("bus.conf"))
+        // dbus-daemon, not dbus-broker: its launcher talks to the session's
+        // systemd, which a test must not touch and a CI container lacks.
+        let child = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+            .arg(format!("--address=unix:path={}", socket.display()))
+            .args(["--nofork", "--nopidfile", "--nosyslog"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("start the private bus");
+            .expect("start the private bus: the tests need dbus-daemon (dnf install dbus-daemon)");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !socket.exists() {
             assert!(Instant::now() < deadline, "the private bus did not start");

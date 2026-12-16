@@ -19,7 +19,7 @@ env:
   FEDORA_DEPS: >-
     git gcc make python3 rust cargo clippy rustfmt
     gtk4-devel libadwaita-devel glib2-devel
-    dbus-broker systemd desktop-file-utils appstream
+    dbus-daemon systemd desktop-file-utils appstream
     rpm-build systemd-rpm-macros gnome-shell xz
 
 jobs:
@@ -36,7 +36,8 @@ jobs:
         run: python3 tools/version.py check --released
 
   # make gate: format, clippy with warnings as errors, every test (the
-  # recorder's integration tests start their own private bus), the version.
+  # recorder's integration tests start their own private dbus-daemon), the
+  # version.
   gate:
     runs-on: ubuntu-latest
     container: fedora:44
