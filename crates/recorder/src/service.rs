@@ -571,6 +571,13 @@ impl Service {
             Scope::One(name) => Some(vec![name]),
             Scope::Set(_) => return Err(invalid("one interface or all")),
         };
+        // Everything counted goes into the file first, so the backup holds it.
+        if !self.commit() {
+            return Err(QueryError::Unavailable(format!(
+                "the history cannot be written now ({})",
+                self.health().key()
+            )));
+        }
         if let Some(dir) = &self.backup_dir {
             crate::saving::make_private_dir(dir).map_err(QueryError::Backup)?;
             self.store
