@@ -3,6 +3,7 @@
 //!
 //! - `counters`: reading `/proc/net/dev`.
 //! - `interfaces`: what kind each interface is, and whether "All" counts it.
+//! - `json`: quoting for the JSON the command-line tools print.
 //! - `engine`: counter readings to bytes and speeds, across resets and restarts.
 //! - `scope`: which interfaces a figure covers, and its speed.
 //! - `units`: speeds and totals as text, exactly as the mockup shows them.
@@ -18,6 +19,7 @@ pub mod counters;
 pub mod days;
 pub mod engine;
 pub mod interfaces;
+pub mod json;
 pub mod queries;
 pub mod scope;
 pub mod settings;

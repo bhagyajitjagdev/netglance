@@ -94,6 +94,25 @@ pub struct Interface {
 }
 
 impl Interface {
+    /// A plain name for what it is, used until NetworkManager gives a better
+    /// one and wherever it is not running. Wording from `ui-mockup.html`.
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            Kind::Loopback => "Loopback",
+            Kind::Ethernet if self.usb => "USB Ethernet",
+            Kind::Ethernet => "Ethernet",
+            Kind::Wifi => "Wi-Fi",
+            Kind::MobileBroadband => "Mobile broadband",
+            Kind::Bluetooth => "Bluetooth",
+            Kind::Tunnel | Kind::WireGuard => "VPN",
+            Kind::Ppp => "Dial-up",
+            Kind::Bridge => "Bridge",
+            Kind::Bond => "Bond",
+            Kind::Vlan => "VLAN",
+            Kind::Virtual => "Virtual",
+        }
+    }
+
     pub fn role(&self) -> Role {
         match self.kind {
             Kind::Loopback => Role::Ignored,
@@ -124,6 +143,18 @@ pub fn read_all(root: &Path) -> Vec<Interface> {
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+/// The link's speed in bytes per second, from `ROOT/sys/class/net/NAME/speed`
+/// (megabits per second), or `None` when the kernel does not know it: Wi-Fi
+/// refuses to say, a link that is down gives -1, and some drivers give the
+/// largest 32-bit number.
+pub fn link_speed(root: &Path, name: &str) -> Option<u64> {
+    let text = fs::read_to_string(root.join("sys/class/net").join(name).join("speed")).ok()?;
+    let mbit: u64 = text.trim().parse().ok()?;
+    (1..u64::from(u32::MAX))
+        .contains(&mbit)
+        .then_some(mbit * 125_000)
 }
 
 /// One interface by name, or `None` when it is not there.
@@ -324,6 +355,39 @@ mod tests {
         let t = Tree::new();
         assert!(read_all(&t.0.join("nowhere")).is_empty());
         assert!(read_one(&t.0, "eth9").is_none());
+    }
+
+    #[test]
+    fn link_speeds_in_bytes_and_unknown_ones() {
+        let t = Tree::new();
+        t.iface("enp7s0f1", 1, "", Some("pci"), &[]);
+        let speed = t.0.join("sys/class/net/enp7s0f1/speed");
+        assert_eq!(link_speed(&t.0, "enp7s0f1"), None, "no file");
+        for (text, want) in [
+            ("1000\n", Some(125_000_000)),
+            ("10000\n", Some(1_250_000_000)),
+            ("-1\n", None),
+            ("0\n", None),
+            ("4294967295\n", None),
+            ("fast\n", None),
+        ] {
+            fs::write(&speed, text).expect("speed");
+            assert_eq!(link_speed(&t.0, "enp7s0f1"), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn labels_follow_the_kind() {
+        let t = Tree::new();
+        t.iface("wlp0s20f3", 1, "wlan", Some("pci"), &["phy80211/"])
+            .iface("enp7s0f1", 1, "", Some("pci"), &[])
+            .iface("enx0", 1, "", Some("usb"), &[])
+            .iface("wg0", 65534, "wireguard", None, &[]);
+        let label = |n: &str| read_one(&t.0, n).expect("found").label();
+        assert_eq!(label("wlp0s20f3"), "Wi-Fi");
+        assert_eq!(label("enp7s0f1"), "Ethernet");
+        assert_eq!(label("enx0"), "USB Ethernet");
+        assert_eq!(label("wg0"), "VPN");
     }
 
     #[test]
