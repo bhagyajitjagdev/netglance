@@ -13,10 +13,19 @@
 # HEADLESS_MONITOR sets the virtual monitor size (default 1280x720).
 # HEADLESS_SHELL_EXTENSION=DIR runs GNOME Shell with the extension in DIR
 # enabled, instead of plain Mutter (keeps the shell log in the run folder).
+# HEADLESS_SHELL_SCRIPT=FILE also runs FILE inside that Shell as an
+# automation script. The Shell exits when the script ends, and this script
+# exits with the Shell's status; COMMAND is optional then and is stopped
+# when the Shell exits.
+# HEADLESS_SHELL_LOG=FILE keeps a copy of the compositor's log.
+# HEADLESS_TIMEOUT stops a run that takes longer (seconds, default 900).
+# HEADLESS_DEVKIT=1 runs that Shell in GNOME's development kit instead of
+# headless, so it shows in a window on the desktop (package mutter-devkit).
+# The bus and the settings stay private either way.
 
 set -eu
 
-[ $# -gt 0 ] || { echo "usage: $0 COMMAND [ARGS...]" >&2; exit 2; }
+[ $# -gt 0 ] || [ -n "${HEADLESS_SHELL_SCRIPT:-}" ] || { echo "usage: $0 COMMAND [ARGS...]" >&2; exit 2; }
 for tool in mutter dbus-broker-launch systemd-socket-activate; do
     command -v "$tool" >/dev/null || { echo "$0: $tool is not installed" >&2; exit 1; }
 done
@@ -26,6 +35,8 @@ dir=$(mktemp -d "$runtime/netglance-headless.XXXXXX")
 display="netglance-headless-$$"
 broker=""
 compositor=""
+watchdog=""
+helper=""
 
 # Guard: the session's own display variables must be the same afterwards.
 session_env() { systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY)=' || true; }
@@ -39,8 +50,17 @@ cleanup() {
             [ -n "$line" ] && systemctl --user set-environment "$line"
         done
     fi
+    [ -n "$helper" ] && kill "$helper" 2>/dev/null
+    # The watchdog's sleep is its child; it would outlive it and hold any pipe open.
+    if [ -n "$watchdog" ]; then
+        pkill -P "$watchdog" 2>/dev/null || true
+        kill "$watchdog" 2>/dev/null || true
+    fi
     [ -n "$compositor" ] && kill "$compositor" 2>/dev/null && wait "$compositor" 2>/dev/null
     [ -n "$broker" ] && kill "$broker" 2>/dev/null && wait "$broker" 2>/dev/null
+    if [ -n "${HEADLESS_SHELL_LOG:-}" ] && [ -f "$dir/mutter.log" ]; then
+        cp "$dir/mutter.log" "$HEADLESS_SHELL_LOG" || true
+    fi
     rm -rf "$dir"
     rm -f "$runtime/$display" "$runtime/$display.lock"
 }
@@ -91,11 +111,23 @@ if [ -n "${HEADLESS_SHELL_EXTENSION:-}" ]; then
     mkdir -p "$XDG_DATA_HOME/gnome-shell/extensions/$uuid" "$XDG_CONFIG_HOME/glib-2.0/settings"
     cp "$HEADLESS_SHELL_EXTENSION"/* "$XDG_DATA_HOME/gnome-shell/extensions/$uuid/"
     export GSETTINGS_BACKEND=keyfile
-    printf "[org/gnome/shell]\nenabled-extensions=['%s']\n" "$uuid" \
+    printf "[org/gnome/shell]\nenabled-extensions=['%s']\n[org/gnome/desktop/interface]\nenable-animations=false\n" "$uuid" \
         >"$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
-    gnome-shell --headless --wayland --no-x11 \
-        --virtual-monitor "${HEADLESS_MONITOR:-1280x720}" \
-        --wayland-display "$display" >"$dir/mutter.log" 2>&1 &
+    shell_mode="--headless"
+    monitor_args="--virtual-monitor ${HEADLESS_MONITOR:-1280x720}"
+    if [ -n "${HEADLESS_DEVKIT:-}" ]; then
+        shell_mode="--devkit"
+        monitor_args=""
+    fi
+    # $monitor_args is split on purpose: it is empty or two words.
+    if [ -n "${HEADLESS_SHELL_SCRIPT:-}" ]; then
+        gnome-shell "$shell_mode" --wayland --no-x11 \
+            --automation-script "$HEADLESS_SHELL_SCRIPT" $monitor_args \
+            --wayland-display "$display" >"$dir/mutter.log" 2>&1 &
+    else
+        gnome-shell "$shell_mode" --wayland --no-x11 $monitor_args \
+            --wayland-display "$display" >"$dir/mutter.log" 2>&1 &
+    fi
 else
     mutter --headless --wayland --no-x11 \
         --virtual-monitor "${HEADLESS_MONITOR:-1280x720}" \
@@ -113,5 +145,18 @@ until [ -S "$runtime/$display" ]; do
     fi
     sleep 0.05
 done
+
+if [ -n "${HEADLESS_SHELL_SCRIPT:-}" ]; then
+    ( sleep "${HEADLESS_TIMEOUT:-900}" && echo "$0: timed out" >&2 && kill "$compositor" 2>/dev/null ) &
+    watchdog=$!
+    if [ $# -gt 0 ]; then
+        WAYLAND_DISPLAY="$display" GDK_BACKEND=wayland "$@" &
+        helper=$!
+    fi
+    status=0
+    wait "$compositor" || status=$?
+    compositor=""
+    exit "$status"
+fi
 
 WAYLAND_DISPLAY="$display" GDK_BACKEND=wayland "$@"

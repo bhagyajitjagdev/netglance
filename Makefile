@@ -34,7 +34,7 @@ RELOAD_BUS = gdbus call --session --dest org.freedesktop.DBus --object-path /org
 	--method org.freedesktop.DBus.ReloadConfig >/dev/null
 RELOAD_SYSTEMD = systemctl --user daemon-reload
 
-.PHONY: build gate ui-dump dev-install dev-uninstall
+.PHONY: build gate ui-dump ext-check dev-install dev-uninstall
 
 build:
 	cd "$(ROOT)" && cargo build --workspace
@@ -47,6 +47,36 @@ gate:
 # private headless compositor (nothing appears on the desktop).
 ui-dump: build
 	"$(ROOT)/tools/headless.sh" "$(DEVEL_BIN)" --dump-ui test "$(ROOT)/target/ui-dump/test.png"
+
+# Packs the extension and runs its checks inside a private headless GNOME
+# Shell (nothing appears on the desktop), fed by a fake recorder. Results and
+# screenshots go to target/ext-check/. EXT_CHECK_SCALE=2 takes the screenshots
+# at 200% instead of running every check; EXT_CHECK_MODE=shots does that at
+# any scale. HEADLESS_DEVKIT=1 runs it in a visible devkit window instead.
+# Phase 0 checks the proof extension.
+EXT_CHECK_EXT    ?= $(ROOT)/spikes/extension
+EXT_CHECK_SCRIPT ?= $(ROOT)/spikes/extension/check.js
+EXT_CHECK_FEEDER ?= $(ROOT)/target/debug/spike-runtime
+EXT_CHECK_SCALE  ?= 1
+EXT_CHECK_CPU    ?= 30
+EXT_CHECK_MODE   ?= $(if $(filter-out 1,$(EXT_CHECK_SCALE)),shots,full)
+EXT_CHECK_OUT    := $(ROOT)/target/ext-check$(if $(filter-out 1,$(EXT_CHECK_SCALE)),-$(EXT_CHECK_SCALE)x)$(if $(HEADLESS_DEVKIT),-devkit)
+
+ext-check:
+	cd "$(ROOT)" && cargo build -q -p spike-runtime
+	rm -rf "$(EXT_CHECK_OUT)" && install -d "$(EXT_CHECK_OUT)/pack"
+	gnome-extensions pack --force --out-dir "$(EXT_CHECK_OUT)/pack" "$(EXT_CHECK_EXT)"
+	python3 -I -m zipfile -e "$(EXT_CHECK_OUT)"/pack/*.shell-extension.zip "$(EXT_CHECK_OUT)/extension"
+	@status=0; \
+	NETGLANCE_FEEDER="$(EXT_CHECK_FEEDER)" NETGLANCE_CHECK_DIR="$(EXT_CHECK_OUT)" \
+	NETGLANCE_CPU_SECONDS="$(EXT_CHECK_CPU)" NETGLANCE_SCALE="$(EXT_CHECK_SCALE)" \
+	NETGLANCE_CHECK_MODE="$(EXT_CHECK_MODE)" \
+	HEADLESS_MONITOR="$(if $(filter-out 1,$(EXT_CHECK_SCALE)),2560x1440,1280x720)" \
+	HEADLESS_SHELL_EXTENSION="$(EXT_CHECK_OUT)/extension" HEADLESS_SHELL_SCRIPT="$(EXT_CHECK_SCRIPT)" \
+	HEADLESS_SHELL_LOG="$(EXT_CHECK_OUT)/shell.log" HEADLESS_TIMEOUT=600 \
+	"$(ROOT)/tools/headless.sh" || status=$$?; \
+	uuid=$$(sed -n 's/.*"uuid": *"\([^"]*\)".*/\1/p' "$(EXT_CHECK_OUT)/extension/metadata.json"); \
+	python3 -I "$(ROOT)/tools/ext-check-report.py" "$(EXT_CHECK_OUT)" "$$uuid" "$$status"
 
 # Installs the development build's desktop file, settings schema, recorder
 # unit (not enabled) with its D-Bus activation file, and the Shell extension,
