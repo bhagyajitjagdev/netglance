@@ -1144,6 +1144,12 @@ mod tests {
         let data = root.0.join("data");
         std::fs::create_dir(&data).expect("dir");
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        // As root (a CI container or a package build) the folder can still
+        // be written: nothing to test.
+        if std::fs::write(data.join("probe"), b"").is_ok() {
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+            return;
+        }
         let path = data.join("history.sqlite3");
         let source = Sources::open(&root.0).expect("sources");
         let mut service =
@@ -1228,11 +1234,14 @@ mod tests {
         root.iface("eth0", 2, true);
         root.counters(&[("eth0", 0, 0)]);
         let mut service = start(&root);
-        service.set_commit_every(Duration::from_millis(150));
+        // An hour: whatever the machine's speed, the next wake is not due.
+        service.set_commit_every(Duration::from_secs(3600));
         root.counters(&[("eth0", 100, 1)]);
         service.wake();
         assert_eq!(totals(service.store()).rx, 0, "not due yet");
-        std::thread::sleep(Duration::from_millis(200));
+        // A millisecond, then a little more: due.
+        service.set_commit_every(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(5));
         root.counters(&[("eth0", 300, 3)]);
         service.wake();
         assert_eq!(totals(service.store()).rx, 300, "due: written");
