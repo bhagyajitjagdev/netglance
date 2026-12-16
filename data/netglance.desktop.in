@@ -8,3 +8,4 @@ Type=Application
 Categories=GTK;GNOME;Network;Monitor;
 Keywords=network;speed;bandwidth;usage;data;traffic;
 StartupNotify=true
+DBusActivatable=true

@@ -878,9 +878,12 @@ dependencies = [
 name = "netglance"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "gtk4",
+ "jiff",
  "libadwaita",
  "netglance-core",
+ "zbus",
 ]
 
 [[package]]

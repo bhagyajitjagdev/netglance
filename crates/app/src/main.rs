@@ -1,7 +1,17 @@
-//! `netglance`: the window for usage history and preferences. Phase 0 has
-//! the version command and window dumps; the window arrives in Phase 4.
+//! `netglance`: the window for usage history and preferences.
+//!
+//! `--version` prints the version and the build's application ID;
+//! `--dump-ui SURFACE OUT.png` renders one screen with the mockup's fixture.
+//! Otherwise it runs the application, which D-Bus can also start.
 
+mod app;
+mod chart;
+mod client;
 mod dump;
+mod fixture;
+mod model;
+mod source;
+mod window;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -19,11 +29,21 @@ fn main() -> glib::ExitCode {
             Some(surface) => dump::run(surface, Path::new(out)),
             None => usage(),
         },
+        [] => app::run(),
+        [flag] if flag == "--check-ui" => dump::check(),
+        // GApplication's own options, such as --gapplication-service.
+        [first, ..]
+            if first
+                .to_str()
+                .is_some_and(|f| f.starts_with("--gapplication")) =>
+        {
+            app::run()
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> glib::ExitCode {
-    eprintln!("usage: netglance --version | --dump-ui SURFACE OUT.png");
+    eprintln!("usage: netglance [--version | --dump-ui SURFACE OUT.png | --check-ui]");
     glib::ExitCode::from(2)
 }

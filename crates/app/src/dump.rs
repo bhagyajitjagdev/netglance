@@ -3,7 +3,9 @@
 //! Meant to run inside `tools/headless.sh`, which provides a private headless
 //! compositor, so nothing appears on the desktop. It also works on a real
 //! display, where the window shows briefly. Phase 0 has one surface, `test`;
-//! the real screens arrive in Phase 4.
+//! the history window's surfaces show the mockup's fixture
+//! (`fixture.rs`), each with `-dark`, `-light` or `-hc` (high contrast)
+//! after its name: `window-month-light`.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -12,26 +14,66 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib, graphene};
 
-/// Every surface that can be dumped.
-pub const SURFACES: &[&str] = &["test"];
+/// Every surface that can be dumped, before its style suffix.
+pub const SURFACES: &[&str] = &[
+    "test",
+    "window",
+    "window-day",
+    "window-month",
+    "window-year",
+    "window-february",
+    "window-dst",
+    "window-narrow",
+    "window-empty",
+    "window-off",
+    "window-notice",
+    // The real recorder client, against whatever recorder the session bus has.
+    "window-recorder",
+];
+
+/// The style suffixes.
+pub const STYLES: &[&str] = &["dark", "light", "hc"];
+
+thread_local! {
+    /// The dumped window's state, kept alive while it renders.
+    static KEEP: std::cell::RefCell<Option<crate::window::Window>> = const { std::cell::RefCell::new(None) };
+}
 
 pub fn run(surface: &str, out: &Path) -> glib::ExitCode {
     if let Err(err) = gtk::init() {
         eprintln!("netglance: cannot open a display: {err}");
         return glib::ExitCode::FAILURE;
     }
+    let (base, style) = match surface.rsplit_once('-') {
+        Some((base, style)) if STYLES.contains(&style) => (base, style),
+        _ => (surface, "dark"),
+    };
+    if style == "hc" {
+        // Without a settings portal, libadwaita reads this setting.
+        gtk::gio::Settings::new("org.gnome.desktop.a11y.interface")
+            .set_boolean("high-contrast", true)
+            .ok();
+    }
     if let Err(err) = adw::init() {
         eprintln!("netglance: cannot start libadwaita: {err}");
         return glib::ExitCode::FAILURE;
     }
-    let Some(window) = build(surface) else {
+    adw::StyleManager::default().set_color_scheme(if style == "light" {
+        adw::ColorScheme::ForceLight
+    } else {
+        adw::ColorScheme::ForceDark
+    });
+    crate::app::load_css();
+    let Some(window) = build(base) else {
         eprintln!(
             "netglance: no surface called {surface:?}; known: {}",
             SURFACES.join(", ")
         );
         return glib::ExitCode::from(2);
     };
-    match dump(&window, out) {
+    // The recorder answers over D-Bus a moment after the window shows.
+    let settle = if base == "window-recorder" { 1500 } else { 0 };
+    match dump(&window, out, settle) {
         Ok((w, h)) => {
             println!("{surface}: {w}x{h} -> {}", out.display());
             glib::ExitCode::SUCCESS
@@ -44,10 +86,52 @@ pub fn run(surface: &str, out: &Path) -> glib::ExitCode {
 }
 
 fn build(surface: &str) -> Option<gtk::Window> {
-    match surface {
-        "test" => Some(test_window()),
-        _ => None,
+    use crate::fixture::TODAY;
+    use crate::model::Period;
+    use crate::source::{FixtureSource, FixtureState};
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
+
+    if surface == "test" {
+        return Some(test_window());
     }
+    if surface == "window-recorder" {
+        let window = crate::window::new(None, crate::client::RecorderSource::new());
+        let gtk_window: gtk::Window = window.window.clone().upcast();
+        KEEP.with(|k| k.replace(Some(window)));
+        return Some(gtk_window);
+    }
+    let state = match surface {
+        "window-empty" => FixtureState::Empty,
+        "window-off" => FixtureState::Off,
+        "window-notice" => FixtureState::Notice,
+        _ => FixtureState::Data,
+    };
+    let (period, anchor, tz) = match surface {
+        "window" | "window-narrow" | "window-empty" | "window-off" | "window-notice" => {
+            (Period::Week, TODAY, TimeZone::UTC)
+        }
+        "window-day" => (Period::Day, TODAY, TimeZone::UTC),
+        "window-month" => (Period::Month, TODAY, TimeZone::UTC),
+        "window-year" => (Period::Year, TODAY, TimeZone::UTC),
+        "window-february" => (Period::Month, date(2026, 2, 10), TimeZone::UTC),
+        // A day that gained an hour: 25 October in Berlin's zone.
+        "window-dst" => (
+            Period::Day,
+            date(2026, 10, 25),
+            TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").ok()?,
+        ),
+        _ => return None,
+    };
+    let window = crate::window::new(None, FixtureSource::new(state, tz));
+    window.show(period, anchor);
+    if surface == "window-narrow" {
+        window.window.set_default_size(400, 900);
+        window.show_content();
+    }
+    let gtk_window: gtk::Window = window.window.clone().upcast();
+    KEEP.with(|k| k.replace(Some(window)));
+    Some(gtk_window)
 }
 
 /// A plain libadwaita window, to prove the dump method itself.
@@ -72,7 +156,7 @@ type DumpResult = Result<(i32, i32), String>;
 
 /// Shows the window, waits for its second painted frame (so anything placed
 /// on map has been laid out), renders it and saves a PNG.
-fn dump(window: &gtk::Window, out: &Path) -> DumpResult {
+fn dump(window: &gtk::Window, out: &Path, settle_ms: u64) -> DumpResult {
     let main_loop = glib::MainLoop::new(None, false);
     let result: Rc<RefCell<Option<DumpResult>>> = Rc::default();
 
@@ -107,10 +191,13 @@ fn dump(window: &gtk::Window, out: &Path) -> DumpResult {
                     let main_loop = main_loop.clone();
                     let result = result.clone();
                     let out = out.clone();
-                    glib::idle_add_local_once(move || {
-                        result.replace(Some(render(&window, &out)));
-                        main_loop.quit();
-                    });
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(settle_ms),
+                        move || {
+                            result.replace(Some(render(&window, &out)));
+                            main_loop.quit();
+                        },
+                    );
                 }
             });
             handler.replace(Some(id));
@@ -159,4 +246,115 @@ fn render(window: &gtk::Window, out: &Path) -> DumpResult {
         .save_to_png(out)
         .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     Ok((w, h))
+}
+
+/// `--check-ui`: the chart and the table, driven as a user would, on the
+/// fixture's week (tasks 4.6 and 4.7). Prints each check; fails if one fails.
+pub fn check() -> glib::ExitCode {
+    use crate::fixture::TODAY;
+    use crate::model::Period;
+    use crate::source::{DataSource, FixtureSource, FixtureState};
+    use futures_util::FutureExt;
+    use netglance_core::units::total;
+
+    if gtk::init().is_err() || adw::init().is_err() {
+        eprintln!("netglance: cannot open a display");
+        return glib::ExitCode::FAILURE;
+    }
+    crate::app::load_css();
+    let source = FixtureSource::new(FixtureState::Data, jiff::tz::TimeZone::UTC);
+    let window = crate::window::new(None, source.clone());
+    window.show(Period::Week, TODAY);
+    window.window.present();
+    let settle = |until: &dyn Fn() -> bool| {
+        let context = glib::MainContext::default();
+        let start = std::time::Instant::now();
+        while !until() && start.elapsed() < std::time::Duration::from_secs(5) {
+            context.iteration(false);
+        }
+    };
+    settle(&|| window.bars() == 7);
+    let mut failed = 0;
+    let mut check = |name: &str, ok: bool, detail: String| {
+        println!(
+            "{} {name}{}",
+            if ok { "ok  " } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
+        );
+        if !ok {
+            failed += 1;
+        }
+    };
+    let chart = window.chart.clone();
+    let press = |key: gtk::gdk::Key| {
+        chart.key(key);
+    };
+    press(gtk::gdk::Key::Right);
+    check(
+        "Right highlights the first day",
+        chart.description() == "Thu 10 Dec: 4.82 GB down, 610 MB up",
+        chart.description(),
+    );
+    press(gtk::gdk::Key::Right);
+    check(
+        "Right again moves to the next day",
+        chart.description() == "Fri 11 Dec: 2.14 GB down, 330 MB up",
+        chart.description(),
+    );
+    press(gtk::gdk::Key::Left);
+    check(
+        "Left moves back",
+        chart.highlight() == Some(0),
+        format!("{:?}", chart.highlight()),
+    );
+    press(gtk::gdk::Key::End);
+    check(
+        "End goes to today",
+        chart.description() == "Today: 2.26 GB down, 410 MB up",
+        chart.description(),
+    );
+
+    let week = source
+        .daily("all", 7)
+        .now_or_never()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let tile = week
+        .iter()
+        .fold((0u64, 0u64), |s, d| (s.0 + d.1, s.1 + d.2));
+    let sums = window.table_sums();
+    check(
+        "the table's sums equal the Last 7 days tile",
+        sums == tile,
+        format!(
+            "table {} / {}, tile {} / {}",
+            total(sums.0),
+            total(sums.1),
+            total(tile.0),
+            total(tile.1)
+        ),
+    );
+
+    press(gtk::gdk::Key::Return);
+    settle(&|| window.bars() >= 24);
+    check(
+        "Enter opens that day by the hour",
+        window.period() == Period::Day && window.anchor() == TODAY && window.bars() == 24,
+        format!(
+            "{:?} {} with {} bars",
+            window.period(),
+            window.anchor(),
+            window.bars()
+        ),
+    );
+    window.window.close();
+    if failed == 0 {
+        glib::ExitCode::SUCCESS
+    } else {
+        glib::ExitCode::FAILURE
+    }
 }

@@ -17,6 +17,7 @@ DEVEL_UUID     := netglance-devel@bhagyajitjagdev.github.io
 
 DEVEL_DESKTOP     := $(DATA_HOME)/applications/$(DEVEL_ID).desktop
 DEVEL_BUS_SERVICE := $(DATA_HOME)/dbus-1/services/$(DEVEL_ID).Recorder.service
+DEVEL_APP_SERVICE := $(DATA_HOME)/dbus-1/services/$(DEVEL_ID).service
 DEVEL_SCHEMA      := $(DATA_HOME)/glib-2.0/schemas/$(DEVEL_ID).gschema.xml
 DEVEL_UNIT_FILE   := $(DATA_HOME)/systemd/user/$(DEVEL_UNIT)
 DEVEL_EXT         := $(DATA_HOME)/gnome-shell/extensions/$(DEVEL_UUID)
@@ -74,10 +75,23 @@ extension-release:
 dbus:
 	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_dbus -- data/dbus
 
-# Renders every surface with fixture data into target/ui-dump/, inside a
-# private headless compositor (nothing appears on the desktop).
+UI_SURFACES := window window-day window-month window-year window-february window-dst \
+	window-narrow window-empty window-off window-notice
+
+# Renders every window surface with the mockup's fixture in dark and light
+# (and the main one in high contrast) into target/ui-dump/, inside one
+# private headless compositor: nothing appears on the desktop.
 ui-dump: build
-	"$(ROOT)/tools/headless.sh" "$(DEVEL_BIN)" --dump-ui test "$(ROOT)/target/ui-dump/test.png"
+	cd "$(ROOT)" && cargo build -q -p netglance-recorder
+	rm -rf "$(ROOT)/target/ui-dump" && install -d "$(ROOT)/target/ui-dump"
+	"$(ROOT)/tools/headless.sh" sh -c 'set -e; for s in $(UI_SURFACES); do for v in dark light; do \
+		"$(DEVEL_BIN)" --dump-ui $$s-$$v "$(ROOT)/target/ui-dump/$$s-$$v.png"; done; done; \
+		"$(DEVEL_BIN)" --dump-ui window-hc "$(ROOT)/target/ui-dump/window-hc.png"; \
+		"$(DEVEL_BIN)" --check-ui; APP_ID=$(DEVEL_ID) BIN="$(DEVEL_BIN)" sh "$(ROOT)/tools/app-check.sh"; \
+		DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent NETGLANCE_DATA_DIR="$(ROOT)/target/ui-dump/recorder" \
+		NETGLANCE_TRACE="$(ROOT)/crates/recorder/fixtures/trace-mockup.txt" "$(DEVEL_RECORDER)" 2>/dev/null & \
+		sleep 3; "$(DEVEL_BIN)" --dump-ui window-recorder-dark "$(ROOT)/target/ui-dump/window-recorder-dark.png"; \
+		kill $$!; wait'
 
 # Packs the extension and runs its checks inside a private headless GNOME
 # Shell (nothing appears on the desktop), fed by a fake recorder. Results and
@@ -123,6 +137,7 @@ dev-install: build extension
 	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(DEVEL_SCHEMA)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.service.in" > "$(DEVEL_UNIT_FILE)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance-recorder.dbus-service.in" > "$(DEVEL_BUS_SERVICE)"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.dbus-service.in" > "$(DEVEL_APP_SERVICE)"
 	rm -rf "$(DEVEL_EXT)" && install -d "$(DEVEL_EXT)"
 	install -m 644 "$(DEVEL_EXT_BUILD)"/* "$(DEVEL_EXT)/"
 	desktop-file-validate "$(DEVEL_DESKTOP)"
@@ -137,7 +152,7 @@ dev-install: build extension
 # when they are left empty.
 dev-uninstall:
 	-@systemctl --user stop "$(DEVEL_UNIT)" 2>/dev/null
-	rm -f "$(DEVEL_DESKTOP)" "$(DEVEL_SCHEMA)" "$(DEVEL_UNIT_FILE)" "$(DEVEL_BUS_SERVICE)"
+	rm -f "$(DEVEL_DESKTOP)" "$(DEVEL_SCHEMA)" "$(DEVEL_UNIT_FILE)" "$(DEVEL_BUS_SERVICE)" "$(DEVEL_APP_SERVICE)"
 	rm -rf "$(DEVEL_EXT)"
 	@if [ -d "$(SCHEMA_DIR)" ]; then \
 	  if ls "$(SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \

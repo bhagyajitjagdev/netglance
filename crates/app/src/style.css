@@ -1,0 +1,16 @@
+/* Netglance's window. Sizes follow ui-mockup.html's "History window". */
+.netglance-tile { padding: 12px 14px; }
+.netglance-tile-total { font-size: 1.45em; font-weight: 800; font-feature-settings: "tnum"; }
+.netglance-card-body { padding: 12px 14px; }
+.netglance-now { font-size: 1.2em; font-weight: 700; font-feature-settings: "tnum"; }
+.netglance-swatch { min-width: 10px; min-height: 10px; border-radius: 3px; }
+.netglance-swatch.down { background-color: #3584e4; }
+.netglance-swatch.up { background-color: #e66100; }
+@media (prefers-color-scheme: dark) {
+  .netglance-swatch.down { background-color: #62a0ea; }
+}
+.netglance-table { padding: 2px 0; font-feature-settings: "tnum"; }
+.netglance-table separator { opacity: 0.55; }
+.netglance-cell { padding: 8px 14px; }
+.netglance-head { padding: 8px 14px; font-weight: normal; border-radius: 0; }
+.netglance-head label { opacity: 0.7; font-size: 0.9em; }
