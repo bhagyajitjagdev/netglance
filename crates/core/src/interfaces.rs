@@ -29,6 +29,45 @@ pub enum Kind {
     Virtual,
 }
 
+impl Kind {
+    /// The name stored in the history and shown to scripts.
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Loopback => "loopback",
+            Kind::Ethernet => "ethernet",
+            Kind::Wifi => "wifi",
+            Kind::MobileBroadband => "mobile-broadband",
+            Kind::Bluetooth => "bluetooth",
+            Kind::Tunnel => "tunnel",
+            Kind::WireGuard => "wireguard",
+            Kind::Ppp => "ppp",
+            Kind::Bridge => "bridge",
+            Kind::Bond => "bond",
+            Kind::Vlan => "vlan",
+            Kind::Virtual => "virtual",
+        }
+    }
+
+    pub const ALL: [Kind; 12] = [
+        Kind::Loopback,
+        Kind::Ethernet,
+        Kind::Wifi,
+        Kind::MobileBroadband,
+        Kind::Bluetooth,
+        Kind::Tunnel,
+        Kind::WireGuard,
+        Kind::Ppp,
+        Kind::Bridge,
+        Kind::Bond,
+        Kind::Vlan,
+        Kind::Virtual,
+    ];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+}
+
 /// What Netglance does with an interface of a given kind and origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -248,6 +287,15 @@ mod tests {
         assert_eq!(t.kind("enp7s0f1.10"), (Vlan, false, false, Ignored));
         assert_eq!(t.kind("dummy0"), (Virtual, false, false, Ignored));
         assert_eq!(t.kind("lo"), (Loopback, false, false, Ignored));
+    }
+
+    #[test]
+    fn kind_keys_round_trip_and_are_distinct() {
+        let keys: std::collections::BTreeSet<_> = Kind::ALL.iter().map(|k| k.key()).collect();
+        assert_eq!(keys.len(), Kind::ALL.len());
+        for k in Kind::ALL {
+            assert_eq!(Kind::from_key(k.key()), Some(k));
+        }
     }
 
     #[test]

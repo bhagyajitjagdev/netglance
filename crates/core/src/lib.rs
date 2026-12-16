@@ -7,6 +7,7 @@ pub mod days;
 pub mod engine;
 pub mod interfaces;
 pub mod scope;
+pub mod store;
 pub mod units;
 
 /// The application ID this build was made with.

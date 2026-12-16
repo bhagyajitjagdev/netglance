@@ -1,0 +1,802 @@
+//! The history, in one SQLite file.
+//!
+//! Bytes are kept in 5-minute UTC buckets and, written in the same
+//! transaction, in daily totals keyed by the local date in force when they
+//! were written. The last counter seen for each interface is saved in that
+//! same transaction too: if a commit never happens, the next run counts from
+//! the previous one, so nothing is lost or counted twice. Evidence: storage
+//! 2.2 to 2.4.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::counters::Counters;
+use crate::engine::Saved;
+use crate::interfaces::Kind;
+
+/// The schema this build writes. A file with a higher number is refused.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = "
+BEGIN;
+CREATE TABLE iface (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    usb INTEGER NOT NULL DEFAULT 0,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+) STRICT;
+CREATE TABLE network (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    name TEXT,
+    type TEXT,
+    metered INTEGER,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+) STRICT;
+CREATE TABLE bucket (
+    ts INTEGER NOT NULL,
+    iface_id INTEGER NOT NULL REFERENCES iface(id),
+    net_id INTEGER NOT NULL DEFAULT 0,
+    rx INTEGER NOT NULL,
+    tx INTEGER NOT NULL,
+    PRIMARY KEY (ts, iface_id, net_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE daily (
+    day TEXT NOT NULL,
+    iface_id INTEGER NOT NULL REFERENCES iface(id),
+    net_id INTEGER NOT NULL DEFAULT 0,
+    source INTEGER NOT NULL DEFAULT 0,
+    rx INTEGER NOT NULL,
+    tx INTEGER NOT NULL,
+    PRIMARY KEY (day, iface_id, net_id, source)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE counter_state (
+    name TEXT PRIMARY KEY,
+    boot_id TEXT NOT NULL,
+    ifindex INTEGER,
+    rx INTEGER NOT NULL,
+    tx INTEGER NOT NULL,
+    boot_ns INTEGER NOT NULL
+) STRICT;
+CREATE TABLE event (
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    iface TEXT,
+    detail TEXT NOT NULL
+) STRICT;
+CREATE INDEX event_ts ON event(ts);
+PRAGMA user_version = 1;
+COMMIT;
+";
+
+#[derive(Debug)]
+pub enum Error {
+    Sqlite(rusqlite::Error),
+    /// The file was written by a newer Netglance; it is left as it is.
+    NewerSchema {
+        found: i64,
+        known: i64,
+    },
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Sqlite(e)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Sqlite(e) => write!(f, "{e}"),
+            Error::NewerSchema { found, known } => write!(
+                f,
+                "the history was written by a newer Netglance (schema {found}, this one knows {known})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Where bytes belong: an interface, and the network it was connected to
+/// (a NetworkManager connection UUID), when known.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Slot {
+    pub iface: String,
+    pub network: Option<String>,
+}
+
+impl Slot {
+    pub fn new(iface: impl Into<String>, network: Option<String>) -> Self {
+        Self {
+            iface: iface.into(),
+            network,
+        }
+    }
+}
+
+fn add(sum: &mut Counters, more: Counters) {
+    sum.rx = sum.rx.saturating_add(more.rx);
+    sum.tx = sum.tx.saturating_add(more.tx);
+}
+
+/// Bytes counted but not written yet. Queries add them in, so the screen is
+/// never behind the commit interval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pending {
+    pub buckets: BTreeMap<(i64, Slot), Counters>,
+    pub days: BTreeMap<(String, Slot), Counters>,
+}
+
+impl Pending {
+    /// Adds bytes seen at `utc` (any second; the bucket is worked out) on the
+    /// local day `day` (a `days::day_key`).
+    pub fn add(&mut self, utc: i64, day: &str, slot: &Slot, bytes: Counters) {
+        if bytes == Counters::default() {
+            return;
+        }
+        let bucket = crate::days::bucket_start(utc);
+        add(
+            self.buckets.entry((bucket, slot.clone())).or_default(),
+            bytes,
+        );
+        add(
+            self.days.entry((day.to_owned(), slot.clone())).or_default(),
+            bytes,
+        );
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buckets.is_empty() && self.days.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.buckets.clear();
+        self.days.clear();
+    }
+}
+
+/// An interface as the history describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfaceInfo {
+    pub name: String,
+    pub kind: Kind,
+    pub usb: bool,
+}
+
+/// A network (NetworkManager connection) as the history describes it. The
+/// name is left out when the user turns off storing network names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub uuid: String,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub metered: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRow {
+    pub ts: i64,
+    pub kind: String,
+    pub iface: Option<String>,
+    pub detail: String,
+}
+
+/// Everything one commit writes, in one transaction.
+#[derive(Debug, Clone, Default)]
+pub struct Batch<'a> {
+    pub now: i64,
+    pub pending: Option<&'a Pending>,
+    pub state: &'a [Saved],
+    pub ifaces: &'a [IfaceInfo],
+    pub networks: &'a [NetworkInfo],
+    pub events: &'a [EventRow],
+}
+
+/// One row of the daily table, with names instead of ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayRow {
+    pub day: String,
+    pub iface: String,
+    pub network: Option<String>,
+    pub bytes: Counters,
+}
+
+/// One row of the bucket table, with names instead of ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketRow {
+    pub ts: i64,
+    pub iface: String,
+    pub network: Option<String>,
+    pub bytes: Counters,
+}
+
+fn int(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn uint(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens the history file, creating it on first use.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::setup(Connection::open(path)?, true)
+    }
+
+    /// A history kept in memory, for tests and for runs with no usable file.
+    pub fn open_in_memory() -> Result<Self, Error> {
+        Self::setup(Connection::open_in_memory()?, false)
+    }
+
+    fn setup(conn: Connection, wal: bool) -> Result<Self, Error> {
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Checked before anything writes, so a newer file stays as it is.
+        if found > SCHEMA_VERSION {
+            return Err(Error::NewerSchema {
+                found,
+                known: SCHEMA_VERSION,
+            });
+        }
+        if found == 0 {
+            // Only takes effect before the first table exists.
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
+        if wal {
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+        }
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "journal_size_limit", 1_048_576)?;
+        if found == 0 {
+            conn.execute_batch(SCHEMA_V1)?;
+        }
+        Ok(Self { conn })
+    }
+
+    /// The schema version of the open file.
+    pub fn schema_version(&self) -> Result<i64, Error> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+
+    /// Whether anything was ever saved. The counter engine's first run
+    /// (nothing counted) is a run with no history at all.
+    pub fn has_history(&self) -> Result<bool, Error> {
+        let state: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM counter_state", [], |r| r.get(0))?;
+        let buckets: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM bucket", [], |r| r.get(0))?;
+        Ok(state > 0 || buckets > 0)
+    }
+
+    /// The last counters the previous run saved.
+    pub fn saved(&self) -> Result<Vec<Saved>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, boot_id, ifindex, rx, tx, boot_ns FROM counter_state ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Saved {
+                name: r.get(0)?,
+                boot_id: r.get(1)?,
+                ifindex: r
+                    .get::<_, Option<i64>>(2)?
+                    .and_then(|i| u32::try_from(i).ok()),
+                counters: Counters {
+                    rx: uint(r.get(3)?),
+                    tx: uint(r.get(4)?),
+                },
+                boot_ns: uint(r.get(5)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Writes the bytes, the interfaces and networks seen, the counters to
+    /// continue from, and any events, all in one transaction.
+    pub fn commit(&mut self, batch: &Batch<'_>) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        for i in batch.ifaces {
+            tx.execute(
+                "INSERT INTO iface (name, kind, usb, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT (name) DO UPDATE SET kind = excluded.kind, usb = excluded.usb,
+                     last_seen = max(last_seen, excluded.last_seen)",
+                params![i.name, i.kind.key(), i.usb, batch.now],
+            )?;
+        }
+        for n in batch.networks {
+            tx.execute(
+                "INSERT INTO network (uuid, name, type, metered, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT (uuid) DO UPDATE SET name = excluded.name, type = excluded.type,
+                     metered = excluded.metered, last_seen = max(last_seen, excluded.last_seen)",
+                params![n.uuid, n.name, n.kind, n.metered, batch.now],
+            )?;
+        }
+        if let Some(pending) = batch.pending {
+            for ((ts, slot), bytes) in &pending.buckets {
+                let (iface, net) = ids(&tx, slot, batch.now)?;
+                tx.execute(
+                    "INSERT INTO bucket (ts, iface_id, net_id, rx, tx) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (ts, iface_id, net_id) DO UPDATE SET rx = rx + excluded.rx, tx = tx + excluded.tx",
+                    params![ts, iface, net, int(bytes.rx), int(bytes.tx)],
+                )?;
+            }
+            for ((day, slot), bytes) in &pending.days {
+                let (iface, net) = ids(&tx, slot, batch.now)?;
+                tx.execute(
+                    "INSERT INTO daily (day, iface_id, net_id, source, rx, tx) VALUES (?1, ?2, ?3, 0, ?4, ?5)
+                     ON CONFLICT (day, iface_id, net_id, source) DO UPDATE SET rx = rx + excluded.rx, tx = tx + excluded.tx",
+                    params![day, iface, net, int(bytes.rx), int(bytes.tx)],
+                )?;
+            }
+        }
+        for s in batch.state {
+            tx.execute(
+                "INSERT OR REPLACE INTO counter_state (name, boot_id, ifindex, rx, tx, boot_ns)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    s.name,
+                    s.boot_id,
+                    s.ifindex,
+                    int(s.counters.rx),
+                    int(s.counters.tx),
+                    int(s.boot_ns)
+                ],
+            )?;
+        }
+        for e in batch.events {
+            tx.execute(
+                "INSERT INTO event (ts, kind, iface, detail) VALUES (?1, ?2, ?3, ?4)",
+                params![e.ts, e.kind, e.iface, e.detail],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every daily row, oldest first.
+    pub fn daily_rows(&self) -> Result<Vec<DayRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.day, i.name, n.uuid, d.rx, d.tx FROM daily d
+             JOIN iface i ON i.id = d.iface_id LEFT JOIN network n ON n.id = d.net_id
+             ORDER BY d.day, i.name, n.uuid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DayRow {
+                day: r.get(0)?,
+                iface: r.get(1)?,
+                network: r.get(2)?,
+                bytes: Counters {
+                    rx: uint(r.get(3)?),
+                    tx: uint(r.get(4)?),
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every bucket row, oldest first.
+    pub fn bucket_rows(&self) -> Result<Vec<BucketRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT b.ts, i.name, n.uuid, b.rx, b.tx FROM bucket b
+             JOIN iface i ON i.id = b.iface_id LEFT JOIN network n ON n.id = b.net_id
+             ORDER BY b.ts, i.name, n.uuid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(BucketRow {
+                ts: r.get(0)?,
+                iface: r.get(1)?,
+                network: r.get(2)?,
+                bytes: Counters {
+                    rx: uint(r.get(3)?),
+                    tx: uint(r.get(4)?),
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The events logged, oldest first.
+    pub fn events(&self) -> Result<Vec<EventRow>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT ts, kind, iface, detail FROM event ORDER BY ts, rowid")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(EventRow {
+                ts: r.get(0)?,
+                kind: r.get(1)?,
+                iface: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+/// The ids for a slot, adding an interface or network the batch did not
+/// describe (its kind is not known then, so it is stored as virtual).
+fn ids(tx: &Transaction<'_>, slot: &Slot, now: i64) -> Result<(i64, i64), Error> {
+    tx.execute(
+        "INSERT INTO iface (name, kind, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3) ON CONFLICT (name) DO NOTHING",
+        params![slot.iface, Kind::Virtual.key(), now],
+    )?;
+    let iface: i64 = tx.query_row("SELECT id FROM iface WHERE name = ?1", [&slot.iface], |r| {
+        r.get(0)
+    })?;
+    let net = match &slot.network {
+        None => 0,
+        Some(uuid) => {
+            tx.execute(
+                "INSERT INTO network (uuid, first_seen, last_seen) VALUES (?1, ?2, ?2) ON CONFLICT (uuid) DO NOTHING",
+                params![uuid, now],
+            )?;
+            tx.query_row("SELECT id FROM network WHERE uuid = ?1", [uuid], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(0)
+        }
+    };
+    Ok((iface, net))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::days::{day_bounds, day_key, local_date};
+    use crate::engine::{Clock, Engine, Reading};
+    use jiff::tz::TimeZone;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A throwaway folder, removed when dropped.
+    pub(crate) struct Folder(pub PathBuf);
+
+    impl Folder {
+        pub(crate) fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "netglance-store-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).expect("folder");
+            Folder(dir)
+        }
+
+        pub(crate) fn file(&self) -> PathBuf {
+            self.0.join("history.sqlite3")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A tiny deterministic random source, so tests need no extra crate.
+    pub(crate) struct Rng(pub u64);
+
+    impl Rng {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        pub(crate) fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn india() -> TimeZone {
+        TimeZone::posix("IST-5:30").expect("zone")
+    }
+
+    fn sum_days(store: &Store) -> Counters {
+        let mut sum = Counters::default();
+        for r in store.daily_rows().expect("rows") {
+            add(&mut sum, r.bytes);
+        }
+        sum
+    }
+
+    #[test]
+    fn a_commit_survives_closing_and_opening_again() {
+        let folder = Folder::new();
+        let mut pending = Pending::default();
+        let wifi = Slot::new("wlan0", Some("uuid-home".into()));
+        pending.add(
+            1_797_000_000,
+            "2026-12-16",
+            &wifi,
+            Counters { rx: 5000, tx: 300 },
+        );
+        pending.add(
+            1_797_000_400,
+            "2026-12-16",
+            &wifi,
+            Counters { rx: 1000, tx: 100 },
+        );
+        let state = [Saved {
+            name: "wlan0".into(),
+            boot_id: "b".into(),
+            ifindex: Some(3),
+            counters: Counters { rx: 9, tx: 8 },
+            boot_ns: 77,
+        }];
+        let ifaces = [IfaceInfo {
+            name: "wlan0".into(),
+            kind: Kind::Wifi,
+            usb: false,
+        }];
+        let networks = [NetworkInfo {
+            uuid: "uuid-home".into(),
+            name: Some("Home".into()),
+            kind: Some("802-11-wireless".into()),
+            metered: Some(false),
+        }];
+        {
+            let mut store = Store::open(&folder.file()).expect("open");
+            store
+                .commit(&Batch {
+                    now: 1_797_000_500,
+                    pending: Some(&pending),
+                    state: &state,
+                    ifaces: &ifaces,
+                    networks: &networks,
+                    events: &[],
+                })
+                .expect("commit");
+        }
+        let store = Store::open(&folder.file()).expect("open again");
+        assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(sum_days(&store), Counters { rx: 6000, tx: 400 });
+        assert_eq!(store.bucket_rows().expect("buckets").len(), 2);
+        assert_eq!(store.saved().expect("saved"), state);
+        assert_eq!(
+            store.daily_rows().expect("rows")[0].network.as_deref(),
+            Some("uuid-home")
+        );
+        assert!(store.has_history().expect("history"));
+    }
+
+    /// Feeds readings through an engine into pending bytes, as the recorder will.
+    fn run(
+        engine: &mut Engine,
+        pending: &mut Pending,
+        readings: &[(u64, u64, u64)],
+        tz: &TimeZone,
+    ) {
+        for &(second, rx, tx) in readings {
+            let clock = Clock {
+                mono_ns: second * 1_000_000_000,
+                boot_ns: (second + 100) * 1_000_000_000,
+            };
+            let reading = Reading {
+                name: "wlan0".into(),
+                ifindex: Some(3),
+                counters: Counters { rx, tx },
+                link_bytes_per_sec: None,
+            };
+            let step = engine.step(clock, &[reading]);
+            let utc = 1_797_000_000 + second as i64;
+            let day = day_key(local_date(utc, tz).expect("date"));
+            for c in step.changes {
+                pending.add(utc, &day, &Slot::new(c.name, None), c.bytes);
+            }
+        }
+    }
+
+    fn commit_all(store: &mut Store, engine: &Engine, pending: &mut Pending) {
+        let state = engine.snapshot();
+        store
+            .commit(&Batch {
+                now: 1_797_000_000,
+                pending: Some(pending),
+                state: &state,
+                ..Default::default()
+            })
+            .expect("commit");
+        pending.clear();
+    }
+
+    #[test]
+    fn a_crash_before_a_commit_neither_loses_nor_counts_twice() {
+        let tz = india();
+        let readings: Vec<(u64, u64, u64)> = (0..12)
+            .map(|s| (s, 1000 + s * s * 700, 50 + s * 90))
+            .collect();
+
+        // Uninterrupted: commit at second 5 and at the end.
+        let whole = Folder::new();
+        let mut store = Store::open(&whole.file()).expect("open");
+        let mut engine = Engine::new(
+            "boot-a",
+            store.saved().expect("saved"),
+            !store.has_history().expect("history"),
+        );
+        let mut pending = Pending::default();
+        run(&mut engine, &mut pending, &readings[..6], &tz);
+        commit_all(&mut store, &engine, &mut pending);
+        run(&mut engine, &mut pending, &readings[6..], &tz);
+        commit_all(&mut store, &engine, &mut pending);
+        let expected = sum_days(&store);
+        assert_eq!(
+            expected,
+            Counters {
+                rx: 11 * 11 * 700,
+                tx: 11 * 90
+            }
+        );
+
+        // Interrupted: the process dies at second 9, after the commit at 5.
+        let crashed = Folder::new();
+        {
+            let mut store = Store::open(&crashed.file()).expect("open");
+            let mut engine = Engine::new(
+                "boot-a",
+                store.saved().expect("saved"),
+                !store.has_history().expect("history"),
+            );
+            let mut pending = Pending::default();
+            run(&mut engine, &mut pending, &readings[..6], &tz);
+            commit_all(&mut store, &engine, &mut pending);
+            run(&mut engine, &mut pending, &readings[6..9], &tz);
+            // No commit: the pending bytes and the engine are lost here.
+        }
+        let mut store = Store::open(&crashed.file()).expect("open again");
+        let mut engine = Engine::new(
+            "boot-a",
+            store.saved().expect("saved"),
+            !store.has_history().expect("history"),
+        );
+        let mut pending = Pending::default();
+        run(&mut engine, &mut pending, &readings[9..], &tz);
+        commit_all(&mut store, &engine, &mut pending);
+        assert_eq!(sum_days(&store), expected);
+    }
+
+    #[test]
+    fn the_buckets_of_a_local_day_always_add_up_to_its_total() {
+        let tz = india();
+        let mut store = Store::open_in_memory().expect("open");
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let start = 1_796_900_000; // three local days of samples
+        for _batch in 0..6 {
+            let mut pending = Pending::default();
+            for _ in 0..400 {
+                let utc = start + rng.below(3 * 86_400) as i64;
+                let day = day_key(local_date(utc, &tz).expect("date"));
+                let iface = ["wlan0", "eth0", "wg0"][rng.below(3) as usize];
+                let net = (rng.below(2) == 0).then(|| "uuid-home".to_owned());
+                let bytes = Counters {
+                    rx: rng.below(5_000_000),
+                    tx: rng.below(500_000),
+                };
+                pending.add(utc, &day, &Slot::new(iface, net), bytes);
+            }
+            store
+                .commit(&Batch {
+                    now: start,
+                    pending: Some(&pending),
+                    ..Default::default()
+                })
+                .expect("commit");
+        }
+        let buckets = store.bucket_rows().expect("buckets");
+        let days = store.daily_rows().expect("days");
+        assert!(days.len() >= 3 * 3);
+        for d in &days {
+            let date: jiff::civil::Date = d.day.parse().expect("date");
+            let (from, to) = day_bounds(date, &tz).expect("bounds");
+            let mut sum = Counters::default();
+            for b in buckets.iter().filter(|b| {
+                b.ts >= from && b.ts < to && b.iface == d.iface && b.network == d.network
+            }) {
+                add(&mut sum, b.bytes);
+            }
+            assert_eq!(sum, d.bytes, "{} {} {:?}", d.day, d.iface, d.network);
+        }
+    }
+
+    #[test]
+    fn a_file_from_a_newer_version_is_refused_and_left_as_it_is() {
+        let folder = Folder::new();
+        {
+            let store = Store::open(&folder.file()).expect("open");
+            store
+                .conn()
+                .pragma_update(None, "user_version", 2)
+                .expect("bump");
+            store
+                .conn()
+                .pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get::<_, String>(0))
+                .expect("leave WAL");
+        }
+        let before = std::fs::read(folder.file()).expect("read");
+        match Store::open(&folder.file()) {
+            Err(Error::NewerSchema { found: 2, known: 1 }) => {}
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(std::fs::read(folder.file()).expect("read"), before);
+    }
+
+    #[test]
+    fn a_new_history_has_nothing_and_says_so() {
+        let store = Store::open_in_memory().expect("open");
+        assert!(!store.has_history().expect("history"));
+        assert!(store.saved().expect("saved").is_empty());
+    }
+
+    #[test]
+    fn the_files_settings_are_the_durable_ones() {
+        let folder = Folder::new();
+        let store = Store::open(&folder.file()).expect("open");
+        let get = |p: &str| -> String {
+            store
+                .conn()
+                .query_row(&format!("PRAGMA {p}"), [], |r| {
+                    r.get::<_, rusqlite::types::Value>(0)
+                })
+                .map(|v| format!("{v:?}"))
+                .expect("pragma")
+        };
+        assert_eq!(get("journal_mode"), "Text(\"wal\")");
+        assert_eq!(get("synchronous"), "Integer(2)"); // FULL
+        assert_eq!(get("auto_vacuum"), "Integer(2)"); // INCREMENTAL
+        assert_eq!(get("foreign_keys"), "Integer(1)");
+    }
+
+    #[test]
+    fn events_are_kept_in_order() {
+        let mut store = Store::open_in_memory().expect("open");
+        let events = [
+            EventRow {
+                ts: 10,
+                kind: "reset".into(),
+                iface: Some("eth0".into()),
+                detail: String::new(),
+            },
+            EventRow {
+                ts: 20,
+                kind: "gap".into(),
+                iface: Some("wlan0".into()),
+                detail: "60 s, 5000 B".into(),
+            },
+        ];
+        store
+            .commit(&Batch {
+                now: 30,
+                events: &events,
+                ..Default::default()
+            })
+            .expect("commit");
+        assert_eq!(store.events().expect("events"), events);
+    }
+}
