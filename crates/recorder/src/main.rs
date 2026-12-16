@@ -244,7 +244,19 @@ fn run() -> ExitCode {
     };
     service.set_reopen(path.clone());
     service.set_backup_dir(data.join("backup"));
+    // The settings apply before the recorder appears on the bus, so its
+    // first answers (the unit samples, what to show) are already right.
+    let settings = settings::open();
+    if settings.is_none() {
+        log::warning(&format!(
+            "the settings schema {} is not installed; using the defaults",
+            netglance_core::APP_ID
+        ));
+    }
+    let values = settings.as_ref().map(settings::read).unwrap_or_default();
+    daemon::apply(&mut service, &values);
     let shared = bus::shared(service);
+    bus::lock(&shared).open_on_hover = values.open_on_hover;
     let context = glib::MainContext::default();
     // The bus name is requested without queueing: if another recorder has
     // it, this copy is the second one.
@@ -285,14 +297,6 @@ fn run() -> ExitCode {
     if let Some(conn) = &conn {
         glib::spawn_future_local(bus::forget_vanished(conn.clone(), shared.clone()));
     }
-    let settings = settings::open();
-    if settings.is_none() {
-        log::warning(&format!(
-            "the settings schema {} is not installed; using the defaults",
-            netglance_core::APP_ID
-        ));
-    }
-
     let recorded = bus::lock(&shared)
         .service
         .source()

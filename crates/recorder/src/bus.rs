@@ -23,6 +23,8 @@ pub struct State {
     pub service: Service,
     /// Unique bus names of the clients showing the speed.
     pub attached: BTreeSet<String>,
+    /// The `card-open-on-hover` setting, for the extension.
+    pub open_on_hover: bool,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -31,6 +33,7 @@ pub fn shared(service: Service) -> Shared {
     Arc::new(Mutex::new(State {
         service,
         attached: BTreeSet::new(),
+        open_on_hover: true,
     }))
 }
 
@@ -204,6 +207,16 @@ impl Panel {
             .collect()
     }
 
+    #[zbus(property)]
+    fn open_on_hover(&self) -> bool {
+        lock(&self.shared).open_on_hover
+    }
+
+    #[zbus(property)]
+    fn notice(&self) -> String {
+        lock(&self.shared).service.health().notice().to_owned()
+    }
+
     /// Once per interval, already formatted.
     #[zbus(signal)]
     pub async fn tick(
@@ -255,6 +268,24 @@ impl Panel {
         self.source_changed(&emitter).await?;
         self.source_label_changed(&emitter).await?;
         Ok(())
+    }
+
+    #[zbus(out_args("today_rx", "today_tx", "days", "total_rx", "total_tx"))]
+    #[allow(clippy::type_complexity)]
+    fn get_card(
+        &self,
+    ) -> fdo::Result<(String, String, Vec<crate::service::CardDay>, String, String)> {
+        let card = lock(&self.shared)
+            .service
+            .card()
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        Ok((
+            card.today.0,
+            card.today.1,
+            card.days,
+            card.total.0,
+            card.total.1,
+        ))
     }
 
     fn get_week(&self) -> fdo::Result<Vec<(String, u64, u64)>> {
@@ -404,6 +435,8 @@ pub struct Changes {
     pub units: bool,
     /// `Source` and `SourceLabel`.
     pub source: bool,
+    /// `OpenOnHover`.
+    pub open_on_hover: bool,
 }
 
 impl Changes {
@@ -441,6 +474,12 @@ pub async fn announce(conn: zbus::Connection, changes: Changes) {
         if changes.source {
             sent = sent.and(panel.source_changed(emitter).await);
             sent = sent.and(panel.source_label_changed(emitter).await);
+        }
+        if changes.health {
+            sent = sent.and(panel.notice_changed(emitter).await);
+        }
+        if changes.open_on_hover {
+            sent = sent.and(panel.open_on_hover_changed(emitter).await);
         }
     }
     if let Err(e) = sent {

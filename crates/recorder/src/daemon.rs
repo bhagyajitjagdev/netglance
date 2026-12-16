@@ -127,19 +127,25 @@ pub fn start(
     }
     {
         let a = app.borrow();
-        let v = &a.values;
         let mut state = bus::lock(&a.shared);
-        state.service.set_display(v.display);
-        state.service.set_scope(v.source.clone());
-        state.service.set_membership(v.membership.clone());
-        state.service.set_commit_every(v.commit_every);
-        state.service.set_retention(v.retention_days);
-        state.service.set_record_names(v.record_names);
+        state.open_on_hover = a.values.open_on_hover;
+        apply(&mut state.service, &a.values);
     }
     follow_system_bus(&app);
     APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
     schedule(&app);
     app
+}
+
+/// Applies every setting to the service. Done once before the recorder
+/// appears on the bus, and again once the change handler is connected.
+pub fn apply(service: &mut crate::service::Service, v: &Values) {
+    service.set_display(v.display);
+    service.set_scope(v.source.clone());
+    service.set_membership(v.membership.clone());
+    service.set_commit_every(v.commit_every);
+    service.set_retention(v.retention_days);
+    service.set_record_names(v.record_names);
 }
 
 fn schedule(app: &AppRef) {
@@ -279,6 +285,10 @@ fn on_setting(app: &AppRef, key: &str) {
             keys::COMMIT_INTERVAL_S => state.service.set_commit_every(v.commit_every),
             keys::DETAIL_RETENTION_DAYS => state.service.set_retention(v.retention_days),
             keys::RECORD_NETWORK_NAMES => state.service.set_record_names(v.record_names),
+            keys::CARD_OPEN_ON_HOVER => {
+                state.open_on_hover = v.open_on_hover;
+                changes.open_on_hover = true;
+            }
             _ => {}
         }
         drop(state);

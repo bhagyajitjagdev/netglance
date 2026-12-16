@@ -27,6 +27,8 @@ pub struct Values {
     /// Days of 5-minute detail to keep; -1 keeps it for ever.
     pub retention_days: i32,
     pub record_names: bool,
+    /// The card opens on hover as well as on click.
+    pub open_on_hover: bool,
 }
 
 impl Default for Values {
@@ -40,6 +42,7 @@ impl Default for Values {
             commit_every: Duration::from_secs(60),
             retention_days: 400,
             record_names: true,
+            open_on_hover: true,
         }
     }
 }
@@ -102,6 +105,7 @@ pub fn read_key(settings: &gio::Settings, key: &str, values: &mut Values) {
         }
         keys::DETAIL_RETENTION_DAYS => values.retention_days = settings.int(key),
         keys::RECORD_NETWORK_NAMES => values.record_names = settings.boolean(key),
+        keys::CARD_OPEN_ON_HOVER => values.open_on_hover = settings.boolean(key),
         _ => {}
     }
 }
@@ -205,6 +209,8 @@ mod tests {
             .expect("retention");
         s.set_boolean(keys::RECORD_NETWORK_NAMES, false)
             .expect("names");
+        s.set_boolean(keys::CARD_OPEN_ON_HOVER, false)
+            .expect("hover");
         let map: HashMap<String, bool> =
             HashMap::from([("wg0".to_owned(), true), ("enp7s0f1".to_owned(), false)]);
         s.set_value(keys::COUNTED_IN_ALL, &map.to_variant())
@@ -223,6 +229,7 @@ mod tests {
         assert_eq!(v.commit_every, Duration::from_secs(30));
         assert_eq!(v.retention_days, -1);
         assert!(!v.record_names);
+        assert!(!v.open_on_hover);
         assert_eq!(v.membership.overrides.get("wg0"), Some(&true));
         assert_eq!(v.membership.overrides.get("enp7s0f1"), Some(&false));
     }

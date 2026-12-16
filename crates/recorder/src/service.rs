@@ -30,6 +30,18 @@ pub const MAX_POINTS: i64 = 20_000;
 /// Most days one daily answer may cover: ten years.
 pub const MAX_DAYS: u32 = 3_660;
 
+/// One day of the card: label ("Thu 10 Dec", "Today"), short label
+/// ("Thu"), received and sent text, received and sent bar heights (0 to 1).
+pub type CardDay = (String, String, String, String, f64, f64);
+
+/// Everything the card shows, ready to display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub today: (String, String),
+    pub days: Vec<CardDay>,
+    pub total: (String, String),
+}
+
 /// Why a client's request was not answered.
 #[derive(Debug)]
 pub enum QueryError {
@@ -599,6 +611,66 @@ impl Service {
             .collect())
     }
 
+    /// The card's figures for the bar's scope: today, the last seven days
+    /// with their bar heights against the chart's rounded top, and the
+    /// week's total; all formatted as the mockup formats totals.
+    pub fn card(&self) -> Result<Card, store::Error> {
+        use netglance_core::units::total;
+        let Some(today) = self.today() else {
+            return Ok(Card {
+                today: (total(0), total(0)),
+                days: Vec::new(),
+                total: (total(0), total(0)),
+            });
+        };
+        let cover = Cover {
+            scope: self.live.scope(),
+            all: self.live.all(),
+            pending: Some(self.live.pending()),
+        };
+        let rows = self.store.daily(&last_days(today, 7), cover)?;
+        let top = netglance_core::chart::scale(
+            rows.iter().map(|(_, c)| c.rx.max(c.tx)).max().unwrap_or(0),
+        )
+        .top;
+        let height = |v: u64| {
+            if top > 0.0 {
+                (v as f64 / top).min(1.0)
+            } else {
+                0.0
+            }
+        };
+        let last = rows.len().saturating_sub(1);
+        let days = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (day, c))| {
+                let label = if i == last {
+                    "Today".to_owned()
+                } else {
+                    day.strftime("%a %-d %b").to_string()
+                };
+                (
+                    label,
+                    day.strftime("%a").to_string(),
+                    total(c.rx),
+                    total(c.tx),
+                    height(c.rx),
+                    height(c.tx),
+                )
+            })
+            .collect();
+        let sum = rows.iter().fold((0u64, 0u64), |s, (_, c)| {
+            (s.0.saturating_add(c.rx), s.1.saturating_add(c.tx))
+        });
+        let now = rows.last().map(|(_, c)| *c).unwrap_or_default();
+        Ok(Card {
+            today: (total(now.rx), total(now.tx)),
+            days,
+            total: (total(sum.0), total(sum.1)),
+        })
+    }
+
     /// One wake-up: one sample, whatever time has passed since the last,
     /// and a commit when one is due.
     pub fn wake(&mut self) -> Option<Outcome> {
@@ -877,6 +949,41 @@ mod tests {
         assert!(!service.commit());
         assert_eq!(std::fs::read(&path).expect("read"), damaged, "untouched");
         assert!(service.clear_history("all", 0).is_err(), "nothing to clear");
+    }
+
+    #[test]
+    fn the_card_is_ready_to_show() {
+        let root = FakeRoot::new();
+        root.iface("eth0", 2, true);
+        root.counters(&[("eth0", 0, 0)]);
+        let mut service = start(&root);
+        // Within what the fake gigabit card could carry, so it is counted.
+        root.counters(&[("eth0", 226_000_000, 41_000_000)]);
+        service.wake();
+        let card = service.card().expect("card");
+        assert_eq!(card.today, ("226 MB".to_owned(), "41.0 MB".to_owned()));
+        assert_eq!(card.days.len(), 7);
+        let today = &card.days[6];
+        assert_eq!(
+            (today.0.as_str(), today.2.as_str(), today.3.as_str()),
+            ("Today", "226 MB", "41.0 MB")
+        );
+        // Scaled to the chart's rounded top (300 MB), not to the largest day.
+        assert!((today.4 - 226.0 / 300.0).abs() < 1e-9, "{}", today.4);
+        assert!((today.5 - 41.0 / 300.0).abs() < 1e-9, "{}", today.5);
+        assert!(card.days[..6].iter().all(|d| d.4 == 0.0 && d.2 == "0 B"));
+        // Labels like the mockup's: "Thu 10 Dec" and "Thu".
+        let first = &card.days[0];
+        assert_eq!(first.0.split(' ').count(), 3, "{}", first.0);
+        assert_eq!(first.1.len(), 3, "{}", first.1);
+        assert!(first.0.starts_with(&first.1));
+        assert_eq!(card.total, ("226 MB".to_owned(), "41.0 MB".to_owned()));
+        // Row for row, the card is GetWeek's figures, formatted.
+        let week = service.week().expect("week");
+        for (day, (_, rx, tx)) in card.days.iter().zip(&week) {
+            assert_eq!(day.2, netglance_core::units::total(*rx));
+            assert_eq!(day.3, netglance_core::units::total(*tx));
+        }
     }
 
     #[test]

@@ -9,6 +9,8 @@
     <property name="SourceLabel" type="s" access="read"/>
     <property name="NumberSamples" type="as" access="read"/>
     <property name="UnitSamples" type="as" access="read"/>
+    <property name="OpenOnHover" type="b" access="read"/>
+    <property name="Notice" type="s" access="read"/>
     <signal name="Tick">
       <arg name="rx_bps" type="t"/>
       <arg name="tx_bps" type="t"/>
@@ -27,6 +29,13 @@
     </method>
     <method name="GetWeek">
       <arg name="days" type="a(stt)" direction="out"/>
+    </method>
+    <method name="GetCard">
+      <arg name="today_rx" type="s" direction="out"/>
+      <arg name="today_tx" type="s" direction="out"/>
+      <arg name="days" type="a(ssssdd)" direction="out"/>
+      <arg name="total_rx" type="s" direction="out"/>
+      <arg name="total_tx" type="s" direction="out"/>
     </method>
   </interface>
 </node>

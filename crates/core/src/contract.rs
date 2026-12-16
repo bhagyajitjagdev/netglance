@@ -105,6 +105,16 @@ pub const PANEL_INTERFACE: Interface = Interface {
             name: "UnitSamples",
             signature: "as",
         },
+        // The `card-open-on-hover` setting: the extension has no schema.
+        Member::Property {
+            name: "OpenOnHover",
+            signature: "b",
+        },
+        // One line for the card when something is wrong, empty otherwise.
+        Member::Property {
+            name: "Notice",
+            signature: "s",
+        },
         // Once per interval, already formatted.
         Member::Signal {
             name: "Tick",
@@ -141,6 +151,20 @@ pub const PANEL_INTERFACE: Interface = Interface {
         Member::Method {
             name: "GetWeek",
             args: &[out("days", "a(stt)")],
+        },
+        // Everything the card shows, as text and bar heights (0 to 1 of the
+        // chart's height), so the extension does no arithmetic. Each day:
+        // label ("Thu 10 Dec", "Today"), short label ("Thu"), received text,
+        // sent text, received height, sent height; oldest first.
+        Member::Method {
+            name: "GetCard",
+            args: &[
+                out("today_rx", "s"),
+                out("today_tx", "s"),
+                out("days", "a(ssssdd)"),
+                out("total_rx", "s"),
+                out("total_tx", "s"),
+            ],
         },
     ],
 };
@@ -234,6 +258,29 @@ impl Health {
             Health::NewerHistory => "newer-history",
             Health::ClockUnsynced => "clock-unsynced",
             Health::WriteFailed => "write-failed",
+        }
+    }
+
+    /// The line the card and the app show; empty when all is well.
+    pub fn notice(self) -> &'static str {
+        match self {
+            Health::Ok => "",
+            Health::ReadOnly => {
+                "History cannot be saved because its folder cannot be written. Speeds still work."
+            }
+            Health::DiskFull => {
+                "History cannot be saved because the disk is full. Speeds still work."
+            }
+            Health::Damaged => {
+                "History cannot be saved because its file is damaged. Speeds still work."
+            }
+            Health::NewerHistory => {
+                "History cannot be saved because a newer Netglance wrote it. Speeds still work."
+            }
+            Health::ClockUnsynced => {
+                "Usage waits to be saved until the clock is right. Speeds still work."
+            }
+            Health::WriteFailed => "History cannot be saved right now. Speeds still work.",
         }
     }
 }
@@ -399,5 +446,17 @@ mod tests {
         ];
         let keys: std::collections::BTreeSet<_> = all.iter().map(|h| h.key()).collect();
         assert_eq!(keys.len(), all.len());
+        // Only Ok is silent; every problem says that speeds still work.
+        for h in all {
+            assert_eq!(h.notice().is_empty(), h == Health::Ok, "{h:?}");
+            if h != Health::Ok {
+                assert!(h.notice().ends_with("Speeds still work."), "{h:?}");
+            }
+        }
+        // The mockup's wording for a full disk.
+        assert_eq!(
+            Health::DiskFull.notice(),
+            "History cannot be saved because the disk is full. Speeds still work."
+        );
     }
 }
