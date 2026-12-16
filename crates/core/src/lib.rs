@@ -2,6 +2,8 @@
 //! from one distribution. Counter parsing, speeds, units, time buckets and the
 //! history store arrive in Phase 1 of the build plan.
 
+pub mod counters;
+
 /// The application ID this build was made with.
 pub const APP_ID: &str = env!("NETGLANCE_APP_ID");
 
