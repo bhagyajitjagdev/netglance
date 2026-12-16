@@ -430,7 +430,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    #[cfg(test)]
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
