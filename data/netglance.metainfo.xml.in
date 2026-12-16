@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (task 8.2). @APP_ID@ and @NAME@ are filled in at install. -->
+<component type="desktop-application">
+  <id>@APP_ID@</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>@NAME@</name>
+  <summary>Network speed in the top bar, with a usage history</summary>
+  <developer id="io.github.bhagyajitjagdev">
+    <name>Bhagyajit Jagdev</name>
+  </developer>
+  <description>
+    <p>
+      Netglance shows how fast your network is moving, right in the GNOME top
+      bar, and keeps a record of how much you use.
+    </p>
+    <ul>
+      <li>Download and upload speed in the top bar, updated every second</li>
+      <li>Hover or click for today's usage and the last seven days</li>
+      <li>A history window by day, week, month and year, for all networks or one device</li>
+      <li>Wi-Fi, Ethernet and USB tethering added up; VPNs and virtual machines left out, so nothing is counted twice</li>
+      <li>Export your usage as CSV or JSON</li>
+    </ul>
+    <p>
+      Everything stays on your computer: Netglance never connects to the
+      internet. The speeds in the top bar come from its GNOME Shell extension,
+      which is installed with it and turned on once.
+    </p>
+  </description>
+  <launchable type="desktop-id">@APP_ID@.desktop</launchable>
+  <url type="homepage">https://github.com/bhagyajitjagdev/netglance</url>
+  <url type="bugtracker">https://github.com/bhagyajitjagdev/netglance/issues</url>
+  <url type="vcs-browser">https://github.com/bhagyajitjagdev/netglance</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>netglance</binary>
+    <dbus type="user">@APP_ID@</dbus>
+    <dbus type="user">@APP_ID@.Recorder</dbus>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <branding>
+    <color type="primary" scheme_preference="light">#9edcf5</color>
+    <color type="primary" scheme_preference="dark">#0c5fa3</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Usage by day, with the speed right now</caption>
+      <image>https://raw.githubusercontent.com/bhagyajitjagdev/netglance/main/data/screenshots/week.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A month at a glance</caption>
+      <image>https://raw.githubusercontent.com/bhagyajitjagdev/netglance/main/data/screenshots/month.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choose what the top bar shows</caption>
+      <image>https://raw.githubusercontent.com/bhagyajitjagdev/netglance/main/data/screenshots/preferences.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-16">
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

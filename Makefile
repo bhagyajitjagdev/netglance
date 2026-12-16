@@ -17,6 +17,7 @@ DEVEL_UUID     := netglance-devel@bhagyajitjagdev.github.io
 
 DEVEL_DESKTOP     := $(DATA_HOME)/applications/$(DEVEL_ID).desktop
 DEVEL_ICON        := $(DATA_HOME)/icons/hicolor/scalable/apps/$(DEVEL_ID).svg
+DEVEL_METAINFO    := $(DATA_HOME)/metainfo/$(DEVEL_ID).metainfo.xml
 DEVEL_ICON_SYM    := $(DATA_HOME)/icons/hicolor/symbolic/apps/$(DEVEL_ID)-symbolic.svg
 DEVEL_BUS_SERVICE := $(DATA_HOME)/dbus-1/services/$(DEVEL_ID).Recorder.service
 DEVEL_APP_SERVICE := $(DATA_HOME)/dbus-1/services/$(DEVEL_ID).service
@@ -161,6 +162,8 @@ dev-install: build extension
 		"$(dir $(DEVEL_UNIT_FILE))" "$(DEVEL_EXT)"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance.desktop.in" > "$(DEVEL_DESKTOP)"
 	install -Dm644 "$(ROOT)/data/icons/$(RELEASE_ID).Devel.svg" "$(DEVEL_ICON)"
+	install -d "$(dir $(DEVEL_METAINFO))"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.metainfo.xml.in" > "$(DEVEL_METAINFO)"
 	install -Dm644 "$(ROOT)/data/icons/$(RELEASE_ID)-symbolic.svg" "$(DEVEL_ICON_SYM)"
 	@$(TOUCH_ICONS) "$(DATA_HOME)/icons/hicolor"
 	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(DEVEL_SCHEMA)"
@@ -182,7 +185,7 @@ dev-install: build extension
 dev-uninstall:
 	-@systemctl --user stop "$(DEVEL_UNIT)" 2>/dev/null
 	rm -f "$(DEVEL_DESKTOP)" "$(DEVEL_SCHEMA)" "$(DEVEL_UNIT_FILE)" "$(DEVEL_BUS_SERVICE)" "$(DEVEL_APP_SERVICE)" \
-		"$(DEVEL_ICON)" "$(DEVEL_ICON_SYM)"
+		"$(DEVEL_ICON)" "$(DEVEL_ICON_SYM)" "$(DEVEL_METAINFO)"
 	rm -rf "$(DEVEL_EXT)"
 	@if [ -d "$(SCHEMA_DIR)" ]; then \
 	  if ls "$(SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \
@@ -212,6 +215,7 @@ REL_RECORDER := $(LIBEXECDIR)/netglance-recorder
 REL_APP      := $(BINDIR)/netglance
 REL_DESKTOP  := $(DATADIR)/applications/$(RELEASE_ID).desktop
 REL_ICON     := $(DATADIR)/icons/hicolor/scalable/apps/$(RELEASE_ID).svg
+REL_METAINFO := $(DATADIR)/metainfo/$(RELEASE_ID).metainfo.xml
 REL_ICON_SYM := $(DATADIR)/icons/hicolor/symbolic/apps/$(RELEASE_ID)-symbolic.svg
 REL_APP_SERVICE := $(DATADIR)/dbus-1/services/$(RELEASE_ID).service
 REL_UNIT     := netglance-recorder.service
@@ -285,6 +289,8 @@ install-data: extension-release
 		"$(dir $(D)$(REL_DESKTOP))"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance.desktop.in" > "$(D)$(REL_DESKTOP)"
 	install -Dm644 "$(ROOT)/data/icons/$(RELEASE_ID).svg" "$(D)$(REL_ICON)"
+	install -d "$(dir $(D)$(REL_METAINFO))"
+	$(FILL_RELEASE) "$(ROOT)/data/netglance.metainfo.xml.in" > "$(D)$(REL_METAINFO)"
 	install -Dm644 "$(ROOT)/data/icons/$(RELEASE_ID)-symbolic.svg" "$(D)$(REL_ICON_SYM)"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance.dbus-service.in" > "$(D)$(REL_APP_SERVICE)"
 	$(FILL_RELEASE) "$(ROOT)/data/netglance-recorder.service.in" > "$(D)$(REL_UNIT_FILE)"
@@ -294,13 +300,15 @@ install-data: extension-release
 	install -m 644 "$(REL_EXT_BUILD)"/* "$(D)$(REL_EXT)/"
 	glib-compile-schemas --strict --dry-run "$(D)$(REL_SCHEMA_DIR)"
 	desktop-file-validate "$(D)$(REL_DESKTOP)"
+	appstreamcli validate --no-net --explain "$(D)$(REL_METAINFO)"
 
 # Removes everything install created. The history in ~/.local/share/netglance/
 # is kept.
 uninstall:
 	-systemctl --user disable --now "$(REL_UNIT)" 2>/dev/null
 	rm -f "$(REL_RECORDER)" "$(REL_UNIT_FILE)" "$(REL_BUS_SERVICE)" "$(REL_SCHEMA)" \
-		"$(REL_APP)" "$(REL_DESKTOP)" "$(REL_APP_SERVICE)" "$(REL_ICON)" "$(REL_ICON_SYM)"
+		"$(REL_APP)" "$(REL_DESKTOP)" "$(REL_APP_SERVICE)" "$(REL_ICON)" "$(REL_ICON_SYM)" \
+		"$(REL_METAINFO)"
 	rm -rf "$(REL_EXT)"
 	@if [ -d "$(REL_SCHEMA_DIR)" ]; then \
 	  if ls "$(REL_SCHEMA_DIR)"/*.gschema.xml >/dev/null 2>&1; then \

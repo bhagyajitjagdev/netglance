@@ -16,3 +16,4 @@
 /usr/share/gnome-shell/extensions/netglance@bhagyajitjagdev.github.io/stylesheet-light.css
 /usr/share/icons/hicolor/scalable/apps/io.github.bhagyajitjagdev.Netglance.svg
 /usr/share/icons/hicolor/symbolic/apps/io.github.bhagyajitjagdev.Netglance-symbolic.svg
+/usr/share/metainfo/io.github.bhagyajitjagdev.Netglance.metainfo.xml
