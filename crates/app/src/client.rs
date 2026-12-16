@@ -14,7 +14,74 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use netglance_core::contract::{self, BUS_NAME, HISTORY, PANEL};
 
-use crate::source::{Answer, DataSource, Event, Listener, Live, Scope, Status};
+use crate::source::{
+    Answer, Background, DataSource, Event, Extension, Listener, Live, Scope, Status,
+};
+
+const SYSTEMD: &str = "org.freedesktop.systemd1";
+const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
+const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
+
+/// Calls any service on the session bus.
+async fn call_on<R>(
+    conn: Connection,
+    dest: &'static str,
+    path: &str,
+    interface: &'static str,
+    method: &'static str,
+    args: impl zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+) -> Result<R, String>
+where
+    R: for<'d> zbus::export::serde::Deserialize<'d> + zbus::zvariant::Type,
+{
+    let conn = conn.await?;
+    let reply = conn
+        .call_method(Some(dest), path, Some(interface), method, &args)
+        .await
+        .map_err(|e| e.to_string())?;
+    reply.body().deserialize::<R>().map_err(|e| e.to_string())
+}
+
+/// Whether an extension's files are on disk, where the Shell looks for them.
+fn extension_on_disk(uuid: &str) -> bool {
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        });
+    let dirs =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    home.into_iter()
+        .chain(
+            dirs.split(':')
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from),
+        )
+        .any(|d| {
+            d.join("gnome-shell/extensions")
+                .join(uuid)
+                .join("metadata.json")
+                .is_file()
+        })
+}
+
+/// The history's folder: as the recorder finds it (saving.rs).
+fn data_dir() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("NETGLANCE_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(d.into());
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })?;
+    Some(base.join(if netglance_core::PROFILE == "release" {
+        "netglance"
+    } else {
+        "netglance-devel"
+    }))
+}
 
 type Connection = Shared<LocalBoxFuture<'static, Result<zbus::Connection, String>>>;
 
@@ -274,6 +341,8 @@ impl DataSource for RecorderSource {
                 subtitle: and_list(&members),
                 icon: "network-transmit-receive-symbolic",
                 in_all: true,
+                tunnel: false,
+                iface: String::new(),
                 today: today("all".into()).await?,
             }];
             for (name, kind, label, _up, in_all) in interfaces {
@@ -295,6 +364,8 @@ impl DataSource for RecorderSource {
                     subtitle,
                     icon: icon(&kind),
                     in_all,
+                    tunnel: matches!(kind.as_str(), "wireguard" | "tunnel" | "ppp"),
+                    iface: name.clone(),
                 });
             }
             Ok(scopes)
@@ -348,6 +419,190 @@ impl DataSource for RecorderSource {
         glib::spawn_future_local(async move {
             let _: Result<(), String> = call(conn, PANEL, method, ()).await;
         });
+    }
+
+    fn extension(&self) -> Answer<Extension> {
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let uuid = contract::extension_uuid();
+            let info: Result<
+                std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                String,
+            > = call_on(
+                conn,
+                "org.gnome.Shell",
+                "/org/gnome/Shell",
+                "org.gnome.Shell.Extensions",
+                "GetExtensionInfo",
+                (uuid,),
+            )
+            .await;
+            let Ok(info) = info else {
+                return Ok(Extension::Unknown);
+            };
+            let state = info.get("state").and_then(|v| f64::try_from(v).ok());
+            Ok(match state.map(|s| s as i32) {
+                // Not loaded: either missing, or installed since the login.
+                None | Some(99) if extension_on_disk(uuid) => Extension::NeedsLogin,
+                None | Some(99) => Extension::NotInstalled,
+                Some(1) => Extension::Active,
+                Some(2 | 6) => Extension::Disabled,
+                Some(_) => Extension::Unknown,
+            })
+        })
+    }
+
+    fn enable_extension(&self) -> Answer<()> {
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let (ok,): (bool,) = call_on(
+                conn,
+                "org.gnome.Shell",
+                "/org/gnome/Shell",
+                "org.gnome.Shell.Extensions",
+                "EnableExtension",
+                (contract::extension_uuid(),),
+            )
+            .await?;
+            if ok {
+                Ok(())
+            } else {
+                Err("the Shell did not enable it".into())
+            }
+        })
+    }
+
+    fn background(&self) -> Answer<Background> {
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let unit = contract::recorder_unit();
+            let (state,): (String,) = call_on(
+                conn.clone(),
+                SYSTEMD,
+                SYSTEMD_PATH,
+                SYSTEMD_MANAGER,
+                "GetUnitFileState",
+                (unit,),
+            )
+            .await?;
+            let (path,): (zbus::zvariant::OwnedObjectPath,) = call_on(
+                conn.clone(),
+                SYSTEMD,
+                SYSTEMD_PATH,
+                SYSTEMD_MANAGER,
+                "LoadUnit",
+                (unit,),
+            )
+            .await?;
+            let get = |name: &'static str| {
+                let conn = conn.clone();
+                let path = path.clone();
+                async move {
+                    call_on::<zbus::zvariant::OwnedValue>(
+                        conn,
+                        SYSTEMD,
+                        path.as_str(),
+                        "org.freedesktop.DBus.Properties",
+                        "Get",
+                        ("org.freedesktop.systemd1.Unit", name),
+                    )
+                    .await
+                }
+            };
+            let active = String::try_from(get("ActiveState").await?).unwrap_or_default();
+            let since_us = u64::try_from(get("ActiveEnterTimestamp").await?).unwrap_or(0);
+            let running = active == "active" || active == "reloading";
+            Ok(Background {
+                enabled: state == "enabled",
+                running,
+                since: (running && since_us > 0)
+                    .then(|| i64::try_from(since_us / 1_000_000).unwrap_or(0)),
+            })
+        })
+    }
+
+    fn set_background(&self, on: bool) -> Answer<()> {
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let unit = contract::recorder_unit();
+            if on {
+                let _: (bool, Vec<(String, String, String)>) = call_on(
+                    conn.clone(),
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "EnableUnitFiles",
+                    (vec![unit], false, false),
+                )
+                .await?;
+                let _: () = call_on(
+                    conn.clone(),
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "Reload",
+                    (),
+                )
+                .await?;
+                let _: (zbus::zvariant::OwnedObjectPath,) = call_on(
+                    conn,
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "StartUnit",
+                    (unit, "replace"),
+                )
+                .await?;
+            } else {
+                let _: (Vec<(String, String, String)>,) = call_on(
+                    conn.clone(),
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "DisableUnitFiles",
+                    (vec![unit], false),
+                )
+                .await?;
+                let _: () = call_on(
+                    conn.clone(),
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "Reload",
+                    (),
+                )
+                .await?;
+                let _: (zbus::zvariant::OwnedObjectPath,) = call_on(
+                    conn,
+                    SYSTEMD,
+                    SYSTEMD_PATH,
+                    SYSTEMD_MANAGER,
+                    "StopUnit",
+                    (unit, "replace"),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_history(&self) -> Answer<()> {
+        let conn = self.conn.clone();
+        Box::pin(async move { call(conn, HISTORY, "ClearHistory", ("all", i64::MAX)).await })
+    }
+
+    fn history_size(&self) -> Option<u64> {
+        let dir = data_dir()?;
+        let size = [
+            "history.sqlite3",
+            "history.sqlite3-wal",
+            "history.sqlite3-shm",
+        ]
+        .iter()
+        .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
+        .map(|m| m.len())
+        .sum::<u64>();
+        (size > 0).then_some(size)
     }
 
     fn start_recorder(&self) {

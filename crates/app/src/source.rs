@@ -25,6 +25,11 @@ pub struct Scope {
     pub icon: &'static str,
     /// Listed under "Not counted in All networks" when false.
     pub in_all: bool,
+    /// A VPN tunnel: its traffic also crosses a device, so "All" leaves it
+    /// out unless switched on.
+    pub tunnel: bool,
+    /// The kernel's name (empty for "all").
+    pub iface: String,
     /// Today's received and sent bytes.
     pub today: (u64, u64),
 }
@@ -44,6 +49,30 @@ pub struct Live {
     pub tx_bps: u64,
     pub rx_text: String,
     pub tx_text: String,
+}
+
+/// The top bar extension, as the Shell sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extension {
+    /// Neither the Shell nor the disk has it.
+    NotInstalled,
+    /// On disk, but the Shell has not loaded it: a new login is needed.
+    NeedsLogin,
+    /// Loaded and switched off.
+    Disabled,
+    Active,
+    /// No Shell to ask (another desktop), or it failed to load.
+    Unknown,
+}
+
+/// Recording in the background: the recorder's systemd user unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Background {
+    /// Starts at login.
+    pub enabled: bool,
+    pub running: bool,
+    /// Running since, in UTC seconds.
+    pub since: Option<i64>,
 }
 
 /// Something the window should react to.
@@ -88,6 +117,17 @@ pub trait DataSource {
     /// samples at full rate.
     fn attach(&self, attached: bool);
     fn start_recorder(&self);
+    /// The top bar extension's state.
+    fn extension(&self) -> Answer<Extension>;
+    fn enable_extension(&self) -> Answer<()>;
+    /// The recorder's unit; an error where there is no systemd to ask.
+    fn background(&self) -> Answer<Background>;
+    /// Enables and starts, or disables and stops, the recorder's unit.
+    fn set_background(&self, on: bool) -> Answer<()>;
+    /// Removes all recorded usage; the recorder backs it up first.
+    fn clear_history(&self) -> Answer<()>;
+    /// The history file's size in bytes, if it can be seen.
+    fn history_size(&self) -> Option<u64>;
 }
 
 /// Speed text as the bar shows it, for the fixture.
@@ -109,6 +149,10 @@ pub enum FixtureState {
     Off,
     /// A history problem.
     Notice,
+    /// The top bar extension is missing, waits for a login, or is off.
+    ExtensionMissing,
+    ExtensionNeedsLogin,
+    ExtensionOff,
 }
 
 /// The mockup's fixed usage. "Now" is Wednesday 16 December 2026, 14:02 UTC.
@@ -181,6 +225,8 @@ impl DataSource for FixtureSource {
     fn scopes(&self) -> Answer<Vec<Scope>> {
         let today = |nets: &[Net]| self.day(fixture::TODAY, nets);
         let scope = |id: &str, name: &str, subtitle: &str, icon, in_all| Scope {
+            tunnel: id == "iface:wg0",
+            iface: id.strip_prefix("iface:").unwrap_or("").to_owned(),
             id: id.to_owned(),
             name: name.to_owned(),
             subtitle: subtitle.to_owned(),
@@ -324,6 +370,46 @@ impl DataSource for FixtureSource {
     fn attach(&self, _attached: bool) {}
 
     fn start_recorder(&self) {}
+
+    fn extension(&self) -> Answer<Extension> {
+        Box::pin(ready(Ok(match self.state {
+            FixtureState::ExtensionMissing => Extension::NotInstalled,
+            FixtureState::ExtensionNeedsLogin => Extension::NeedsLogin,
+            FixtureState::ExtensionOff => Extension::Disabled,
+            _ => Extension::Active,
+        })))
+    }
+
+    fn enable_extension(&self) -> Answer<()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn background(&self) -> Answer<Background> {
+        // Recording since Tuesday 14:10, as the mockup says.
+        let since = fixture::TODAY
+            .yesterday()
+            .ok()
+            .and_then(|d| d.at(14, 10, 0, 0).to_zoned_datetime(self.tz.clone()).ok())
+            .map(|z| z.timestamp().as_second());
+        let running = self.state != FixtureState::Off;
+        Box::pin(ready(Ok(Background {
+            enabled: true,
+            running,
+            since: since.filter(|_| running),
+        })))
+    }
+
+    fn set_background(&self, _on: bool) -> Answer<()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn clear_history(&self) -> Answer<()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn history_size(&self) -> Option<u64> {
+        Some(2_400_000)
+    }
 }
 
 #[cfg(test)]

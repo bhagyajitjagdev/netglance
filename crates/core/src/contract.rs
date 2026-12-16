@@ -19,6 +19,24 @@ pub const HISTORY: &str = "io.github.bhagyajitjagdev.Netglance.History1";
 /// itself owns the bare ID).
 pub const BUS_NAME: &str = concat!(env!("NETGLANCE_APP_ID"), ".Recorder");
 
+/// The top bar extension's UUID for this build.
+pub fn extension_uuid() -> &'static str {
+    if crate::PROFILE == "release" {
+        "netglance@bhagyajitjagdev.github.io"
+    } else {
+        "netglance-devel@bhagyajitjagdev.github.io"
+    }
+}
+
+/// The recorder's systemd user unit for this build.
+pub fn recorder_unit() -> &'static str {
+    if crate::PROFILE == "release" {
+        "netglance-recorder.service"
+    } else {
+        "netglance-recorder-devel.service"
+    }
+}
+
 /// The recorder's object path, from its bus name.
 pub fn object_path() -> String {
     format!("/{}", BUS_NAME.replace('.', "/"))

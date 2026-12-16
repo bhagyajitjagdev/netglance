@@ -76,14 +76,19 @@ dbus:
 	cd "$(ROOT)" && cargo run -q -p netglance-core --example gen_dbus -- data/dbus
 
 UI_SURFACES := window window-day window-month window-year window-february window-dst \
-	window-narrow window-medium window-wide window-empty window-off window-notice
+	window-narrow window-medium window-wide window-empty window-off window-notice \
+	window-extension-missing window-extension-login window-extension-off \
+	prefs-top-bar prefs-history prefs-networks prefs-clear export about shortcuts
 
 # Renders every window surface with the mockup's fixture in dark and light
 # (and the main one in high contrast) into target/ui-dump/, inside one
 # private headless compositor: nothing appears on the desktop.
 ui-dump: build
 	cd "$(ROOT)" && cargo build -q -p netglance-recorder
-	rm -rf "$(ROOT)/target/ui-dump" && install -d "$(ROOT)/target/ui-dump"
+	rm -rf "$(ROOT)/target/ui-dump" && install -d "$(ROOT)/target/ui-dump/schemas"
+	$(FILL_DEVEL) "$(ROOT)/data/netglance.gschema.xml.in" > "$(ROOT)/target/ui-dump/schemas/$(DEVEL_ID).gschema.xml"
+	glib-compile-schemas --strict "$(ROOT)/target/ui-dump/schemas"
+	GSETTINGS_SCHEMA_DIR="$(ROOT)/target/ui-dump/schemas" \
 	HEADLESS_MONITOR=1920x1080 "$(ROOT)/tools/headless.sh" sh -c 'set -e; for s in $(UI_SURFACES); do for v in dark light; do \
 		"$(DEVEL_BIN)" --dump-ui $$s-$$v "$(ROOT)/target/ui-dump/$$s-$$v.png"; done; done; \
 		"$(DEVEL_BIN)" --dump-ui window-hc "$(ROOT)/target/ui-dump/window-hc.png"; \
@@ -91,7 +96,14 @@ ui-dump: build
 		DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent NETGLANCE_DATA_DIR="$(ROOT)/target/ui-dump/recorder" \
 		NETGLANCE_TRACE="$(ROOT)/crates/recorder/fixtures/trace-mockup.txt" "$(DEVEL_RECORDER)" 2>/dev/null & \
 		sleep 3; "$(DEVEL_BIN)" --dump-ui window-recorder-dark "$(ROOT)/target/ui-dump/window-recorder-dark.png"; \
-		kill $$!; wait'
+		kill $$!; wait; \
+		"$(DEVEL_BIN)" --check-prefs; \
+		python3 -I "$(ROOT)/tools/now-trace.py" "$(ROOT)/target/ui-dump/now-trace.txt"; \
+		DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent NETGLANCE_DATA_DIR="$(ROOT)/target/ui-dump/recorder-check" \
+		NETGLANCE_TRACE="$(ROOT)/target/ui-dump/now-trace.txt" "$(DEVEL_RECORDER)" 2>/dev/null & \
+		sleep 2; st=0; "$(DEVEL_BIN)" --check-recorder "$(ROOT)/target/ui-dump/export" || st=1; kill $$!; wait; \
+		python3 -I "$(ROOT)/tools/export-check.py" "$(ROOT)/target/ui-dump/export" "$(ROOT)/target/ui-dump/recorder-check" || st=1; \
+		exit $$st'
 
 # Packs the extension and runs its checks inside a private headless GNOME
 # Shell (nothing appears on the desktop), fed by a fake recorder. Results and

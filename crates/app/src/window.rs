@@ -12,7 +12,15 @@ use netglance_core::units::total;
 
 use crate::chart::{BarChart, LIVE_SECONDS, LineChart};
 use crate::model::{self, Bar, Period};
-use crate::source::{DataSource, Event, Live, Scope, Status};
+use crate::source::{DataSource, Event, Extension, Live, Scope, Status};
+
+/// What the banner's button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerAction {
+    StartRecorder,
+    EnableExtension,
+    None,
+}
 
 /// A summary tile's labels.
 struct Tile {
@@ -59,6 +67,9 @@ pub struct Inner {
     table: gtk::Grid,
     rows: RefCell<Vec<Bar>>,
     sort: Cell<Sort>,
+    /// The top bar extension, as last asked.
+    extension: Cell<Extension>,
+    banner_action: Cell<BannerAction>,
 }
 
 pub type Window = Rc<Inner>;
@@ -132,8 +143,14 @@ pub fn new(app: Option<&adw::Application>, source: Rc<dyn DataSource>) -> Window
     // The sidebar.
     let sidebar = adw::Sidebar::new();
     let menu = gio::Menu::new();
-    menu.append(Some("_Preferences"), Some("app.preferences"));
-    menu.append(Some("_About Netglance"), Some("app.about"));
+    let actions = gio::Menu::new();
+    actions.append(Some("_Export Usage…"), Some("app.export"));
+    menu.append_section(None, &actions);
+    let help = gio::Menu::new();
+    help.append(Some("_Preferences"), Some("app.preferences"));
+    help.append(Some("_Keyboard Shortcuts"), Some("app.shortcuts"));
+    help.append(Some("_About Netglance"), Some("app.about"));
+    menu.append_section(None, &help);
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
@@ -355,9 +372,12 @@ pub fn new(app: Option<&adw::Application>, source: Rc<dyn DataSource>) -> Window
             column: 0,
             descending: false,
         }),
+        extension: Cell::new(Extension::Active),
+        banner_action: Cell::new(BannerAction::None),
     });
     connect(&inner, &earlier);
     inner.reload();
+    inner.first_run();
     inner
 }
 
@@ -430,9 +450,36 @@ fn connect(inner: &Window, earlier: &gtk::Button) {
             }
         }
     });
+    // The extension may be turned on elsewhere: ask again on coming back.
+    inner.window.connect_is_active_notify({
+        let weak = Rc::downgrade(inner);
+        move |w| {
+            if w.is_active()
+                && let Some(i) = weak.upgrade()
+            {
+                i.ask_extension();
+            }
+        }
+    });
     inner.banner.connect_button_clicked({
-        let f = with(|i| i.source.start_recorder());
-        move |_| f()
+        let weak = Rc::downgrade(inner);
+        move |_| {
+            let Some(i) = weak.upgrade() else { return };
+            match i.banner_action.get() {
+                BannerAction::StartRecorder => i.source.start_recorder(),
+                BannerAction::EnableExtension => {
+                    let enable = i.source.enable_extension();
+                    let weak = Rc::downgrade(&i);
+                    glib::spawn_future_local(async move {
+                        let _ = enable.await;
+                        if let Some(i) = weak.upgrade() {
+                            i.ask_extension();
+                        }
+                    });
+                }
+                BannerAction::None => {}
+            }
+        }
     });
     // Live figures while the window is shown: the recorder samples at full
     // rate only while something is attached (task 2.7).
@@ -618,18 +665,74 @@ impl Inner {
         }
     }
 
+    /// The banner: not recording first, then a history problem, then the
+    /// top bar extension.
     fn show_status(&self, status: &Status) {
-        if !status.running {
-            self.banner.set_title("Netglance is not recording");
-            self.banner.set_button_label(Some("Start Recording"));
-            self.banner.set_revealed(true);
+        let (title, button, action) = if !status.running {
+            (
+                "Netglance is not recording".to_owned(),
+                Some("Start Recording"),
+                BannerAction::StartRecorder,
+            )
         } else if !status.notice.is_empty() {
-            self.banner.set_title(&status.notice);
-            self.banner.set_button_label(None);
-            self.banner.set_revealed(true);
+            (status.notice.clone(), None, BannerAction::None)
         } else {
+            match self.extension.get() {
+                Extension::Disabled => (
+                    "Speeds are not shown in the top bar".to_owned(),
+                    Some("Turn On"),
+                    BannerAction::EnableExtension,
+                ),
+                Extension::NeedsLogin => (
+                    "Log out and back in to show speeds in the top bar".to_owned(),
+                    None,
+                    BannerAction::None,
+                ),
+                Extension::NotInstalled => (
+                    "The top bar extension is not installed".to_owned(),
+                    None,
+                    BannerAction::None,
+                ),
+                Extension::Active | Extension::Unknown => (String::new(), None, BannerAction::None),
+            }
+        };
+        self.banner_action.set(action);
+        if title.is_empty() {
             self.banner.set_revealed(false);
+        } else {
+            self.banner.set_title(&title);
+            self.banner.set_button_label(button);
+            self.banner.set_revealed(true);
         }
+    }
+
+    /// Asks the Shell about the top bar extension, then shows the banner.
+    pub fn ask_extension(self: &Rc<Self>) {
+        let ask = self.source.extension();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let state = ask.await.unwrap_or(Extension::Unknown);
+            if let Some(i) = weak.upgrade() {
+                i.extension.set(state);
+                i.show_status(&i.source.status());
+            }
+        });
+    }
+
+    /// On opening: the extension's state, and the recorder started if it
+    /// should record in the background but is not running.
+    fn first_run(self: &Rc<Self>) {
+        self.ask_extension();
+        let background = self.source.background();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let (Ok(b), Some(i)) = (background.await, weak.upgrade())
+                && b.enabled
+                && !b.running
+            {
+                i.source.start_recorder();
+            }
+        });
     }
 
     /// The table: a header that sorts, one row per bar, and the sums.
@@ -749,6 +852,19 @@ impl Inner {
     /// In a narrow window, the figures rather than the list of networks.
     pub fn show_content(&self) {
         self.split.set_show_content(true);
+    }
+
+    pub fn source(&self) -> Rc<dyn DataSource> {
+        self.source.clone()
+    }
+
+    pub fn scope_id(&self) -> String {
+        self.scope.borrow().clone()
+    }
+
+    /// The period the chart shows.
+    pub fn span(&self) -> model::Span {
+        model::span(self.period.get(), self.anchor.get(), &self.source.tz())
     }
 
     pub fn period(&self) -> Period {

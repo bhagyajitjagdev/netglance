@@ -93,7 +93,9 @@ systemd-socket-activate -E XDG_RUNTIME_DIR -l "$dir/bus.sock" \
 broker=$!
 
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus.sock"
-export GSETTINGS_BACKEND=memory
+# Settings live in a key file in the throwaway folder, so a check can read
+# with gsettings what the program under test wrote.
+export GSETTINGS_BACKEND=keyfile
 export XDG_CONFIG_HOME="$dir/config"
 mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
 # GNOME's default title bar layout (close button only), as on a real session.

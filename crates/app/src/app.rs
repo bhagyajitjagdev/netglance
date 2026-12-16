@@ -40,18 +40,108 @@ fn present(app: &adw::Application) {
     WINDOW.with(|w| w.replace(Some(window)));
 }
 
-fn about(app: &adw::Application) {
-    let dialog = adw::AboutDialog::builder()
+/// Runs `f` on the window, showing it first.
+fn with_window(app: &adw::Application, f: impl FnOnce(&Window)) {
+    present(app);
+    WINDOW.with(|w| {
+        if let Some(w) = w.borrow().as_ref() {
+            f(w);
+        }
+    });
+}
+
+/// The dialog of this type already open over the window, if any: the card's
+/// Settings or a shortcut pressed twice shows it again rather than a second.
+fn open_dialog<T: IsA<adw::Dialog>>(w: &Window) -> Option<T> {
+    w.window.visible_dialog().and_downcast::<T>()
+}
+
+/// Preferences on their Top Bar page: the open dialog if there is one.
+pub fn show_preferences(w: &Window) {
+    match open_dialog::<adw::PreferencesDialog>(w) {
+        Some(d) => {
+            d.pop_subpage();
+            d.set_visible_page_name("top-bar");
+        }
+        None => {
+            crate::prefs::present(&w.window, w.source(), "top-bar");
+        }
+    }
+}
+
+/// Export, for the network and period the window shows.
+pub fn show_export(w: &Window) {
+    let open = w
+        .window
+        .visible_dialog()
+        .is_some_and(|d| d.title() == "Export Usage");
+    if !open {
+        crate::export::present(&w.window, w.source(), &w.scope_id(), &w.span());
+    }
+}
+
+pub fn show_shortcuts(w: &Window) {
+    if open_dialog::<adw::ShortcutsDialog>(w).is_none() {
+        shortcuts_dialog().present(Some(&w.window));
+    }
+}
+
+pub fn show_about(w: &Window) {
+    if open_dialog::<adw::AboutDialog>(w).is_none() {
+        about_dialog().present(Some(&w.window));
+    }
+}
+
+/// The keyboard shortcuts dialog.
+pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
+    let dialog = adw::ShortcutsDialog::new();
+    let general = adw::ShortcutsSection::new(Some("General"));
+    for (title, accel) in [
+        ("Preferences", "<Control>comma"),
+        ("Export Usage", "<Control>e"),
+        ("Keyboard Shortcuts", "<Control>question"),
+        ("Close Window", "<Control>w"),
+        ("Quit", "<Control>q"),
+    ] {
+        general.add(adw::ShortcutsItem::new(title, accel));
+    }
+    let chart = adw::ShortcutsSection::new(Some("Chart"));
+    for (title, accel) in [
+        ("Previous and next bar", "Left Right"),
+        ("First and last bar", "Home End"),
+        ("Open the bar's day or month", "Return"),
+    ] {
+        chart.add(adw::ShortcutsItem::new(title, accel));
+    }
+    dialog.add(general);
+    dialog.add(chart);
+    dialog
+}
+
+/// The app's icon, or a symbolic one until the app icon is installed
+/// (task 8.2).
+fn app_icon() -> &'static str {
+    let installed = gtk::gdk::Display::default()
+        .map(|d| gtk::IconTheme::for_display(&d).has_icon(netglance_core::APP_ID))
+        .unwrap_or(false);
+    if installed {
+        netglance_core::APP_ID
+    } else {
+        "network-transmit-receive-symbolic"
+    }
+}
+
+/// The about dialog.
+pub fn about_dialog() -> adw::AboutDialog {
+    adw::AboutDialog::builder()
         .application_name("Netglance")
-        .application_icon(netglance_core::APP_ID)
+        .application_icon(app_icon())
         .developer_name("Bhagyajit Jagdev")
         .version(netglance_core::VERSION)
         .website("https://github.com/bhagyajitjagdev/netglance")
         .license_type(gtk::License::MitX11)
         .comments("Network speed in the top bar, with a usage history.")
-        .build();
-    let parent = app.active_window();
-    dialog.present(parent.as_ref());
+        .build()
 }
 
 pub fn run() -> glib::ExitCode {
@@ -69,10 +159,14 @@ pub fn run() -> glib::ExitCode {
             app.add_action(&a);
         };
         action("show-history", present);
-        // Preferences arrive in Phase 5; until then the action shows the window.
-        action("preferences", present);
-        action("about", about);
+        action("preferences", |app| with_window(app, show_preferences));
+        action("export", |app| with_window(app, show_export));
+        action("shortcuts", |app| with_window(app, show_shortcuts));
+        action("about", |app| with_window(app, show_about));
         action("quit", |app| app.quit());
+        app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+        app.set_accels_for_action("app.export", &["<Control>e"]);
+        app.set_accels_for_action("app.shortcuts", &["<Control>question"]);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
     });

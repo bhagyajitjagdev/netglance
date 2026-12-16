@@ -8,8 +8,10 @@ mod app;
 mod chart;
 mod client;
 mod dump;
+mod export;
 mod fixture;
 mod model;
+mod prefs;
 mod source;
 mod window;
 
@@ -31,6 +33,8 @@ fn main() -> glib::ExitCode {
         },
         [] => app::run(),
         [flag] if flag == "--check-ui" => dump::check(),
+        [flag] if flag == "--check-prefs" => dump::check_prefs(),
+        [flag, out] if flag == "--check-recorder" => dump::check_recorder(Path::new(out)),
         // GApplication's own options, such as --gapplication-service.
         [first, ..]
             if first

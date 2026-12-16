@@ -14,3 +14,5 @@
 .netglance-cell { padding: 8px 14px; }
 .netglance-head { padding: 8px 14px; font-weight: normal; border-radius: 0; }
 .netglance-head label { opacity: 0.7; font-size: 0.9em; }
+/* The preferences' preview: the top bar's look, on its own black. */
+.netglance-preview { background-color: #000000; color: #ffffff; border-radius: 999px; padding: 4px 14px; font-weight: bold; font-feature-settings: "tnum"; }
